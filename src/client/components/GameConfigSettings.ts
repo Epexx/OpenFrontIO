@@ -121,6 +121,10 @@ const unitOptions: { type: UnitType; translationKey: string }[] = [
   { type: UnitType.HydrogenBomb, translationKey: "unit_type.hydrogen_bomb" },
   { type: UnitType.MIRV, translationKey: "unit_type.mirv" },
   { type: UnitType.Factory, translationKey: "unit_type.factory" },
+  { type: UnitType.Airfield, translationKey: "unit_type.airfield" },
+  { type: UnitType.Tank, translationKey: "unit_type.tank" },
+  { type: UnitType.Fighter, translationKey: "unit_type.fighter" },
+  { type: UnitType.Bomber, translationKey: "unit_type.bomber" },
 ];
 
 const MAP_ICON = svg`<path

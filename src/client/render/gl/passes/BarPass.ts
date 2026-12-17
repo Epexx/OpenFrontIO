@@ -12,9 +12,13 @@
  *   UnitState.veterancy → one instance per level (x, y, slot) → solid gold rect
  */
 
-import { UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  CommandableUnits,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import type { Config } from "@openfront/engine-lib/configuration/Config";
 import { maxHealthWithVeterancy } from "@openfront/engine-lib/game/Veterancy";
+import { UnitMotion } from "../../frame/UnitMotion";
 import type { RendererConfig, UnitState } from "../../types";
 import { UT_MISSILE_SILO, UT_SAM_LAUNCHER } from "../../types";
 import type { RenderSettings } from "../RenderSettings";
@@ -64,7 +68,12 @@ export class BarPass {
   private veterancyCount = 0;
 
   private mapW: number;
-  private warshipMaxHealth: number;
+  /** Base max health by unit type, for the types that have any. */
+  private readonly maxHealth = new Map<string, number>();
+  // What the health bars and pips belong to, by instance: they move with
+  // the sprites, which are eased between ticks.
+  private healthUnits: UnitState[] = [];
+  private veterancyUnits: UnitState[] = [];
   private veterancyHealthBonus: number;
 
   constructor(
@@ -72,11 +81,15 @@ export class BarPass {
     header: RendererConfig,
     settings: RenderSettings,
     private config: Config,
+    private readonly motion: UnitMotion,
   ) {
     this.gl = gl;
     this.settings = settings;
     this.mapW = header.mapWidth;
-    this.warshipMaxHealth = config.unitInfo(UnitType.Warship).maxHealth ?? 0;
+    for (const type of [...CommandableUnits.types, UnitType.DefensePost]) {
+      const maxHealth = config.unitInfo(type).maxHealth;
+      if (maxHealth !== undefined) this.maxHealth.set(type, maxHealth);
+    }
     this.veterancyHealthBonus = config.warshipVeterancyHealthBonus();
 
     // --- Shader program ---
@@ -139,15 +152,15 @@ export class BarPass {
     this.progressCount = 0;
     this.veterancyCount = 0;
 
-    // --- Health bars + veterancy pips (warships) ---
-    // Only warships carry health among mobile units, so this loop is effectively
-    // warship-only.
+    // --- Health bars (warships, tanks, planes) + veterancy pips (warships) ---
     for (const unit of mobileUnits.values()) {
       if (unit.health === null || unit.health <= 0) continue;
+      const base = this.maxHealth.get(unit.unitType);
+      if (base === undefined) continue;
       // Veteran warships have a higher effective max health, so a full veteran
       // ship reads as full. Shared with the engine's UnitImpl.maxHealth().
       const maxHealth = maxHealthWithVeterancy(
-        this.warshipMaxHealth,
+        base,
         unit.veterancy,
         this.veterancyHealthBonus,
       );
@@ -164,6 +177,16 @@ export class BarPass {
       if (!unit.isActive) continue;
       const progress = this.computeStructureProgress(unit, gameTick);
       if (progress !== null) this.pushProgress(unit, progress);
+      // Defense posts are the one structure tanks and bombs wear down.
+      const base = this.maxHealth.get(unit.unitType);
+      if (
+        base !== undefined &&
+        unit.health !== null &&
+        unit.health > 0 &&
+        unit.health < base
+      ) {
+        this.pushHealth(unit, unit.health / base);
+      }
     }
   }
 
@@ -202,6 +225,7 @@ export class BarPass {
 
     // Health bars
     if (this.healthCount > 0) {
+      this.follow(this.healthData, this.healthUnits, this.healthCount);
       gl.uniform2f(this.uBarSize, b.healthBarW, b.healthBarH);
       gl.uniform2f(this.uBarOffset, -b.healthBarW / 2, b.healthBarOffsetY);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
@@ -228,6 +252,7 @@ export class BarPass {
 
     // Veterancy pips (solid gold rank bars, bottom-right of warship sprites)
     if (this.veterancyCount > 0) {
+      this.follow(this.veterancyData, this.veterancyUnits, this.veterancyCount);
       gl.uniform1f(this.uSolid, 1);
       gl.uniform3f(this.uSolidColor, b.veterancyR, b.veterancyG, b.veterancyB);
       gl.uniform1f(this.uPipStride, b.veterancyPipH + b.veterancyPipGap);
@@ -260,24 +285,34 @@ export class BarPass {
 
   // ---- Private ----
 
+  /** Puts each instance where its unit is drawn this frame. */
+  private follow(
+    data: Float32Array,
+    units: readonly UnitState[],
+    count: number,
+  ): void {
+    const progress = this.motion.progress();
+    for (let i = 0; i < count; i++) {
+      const off = i * FLOATS_PER_INSTANCE;
+      data[off] = this.motion.x(units[i], progress);
+      data[off + 1] = this.motion.y(units[i], progress);
+    }
+  }
+
   private pushHealth(unit: UnitState, progress: number): void {
     if (this.healthCount >= this.maxBars) return;
     const off = this.healthCount * FLOATS_PER_INSTANCE;
-    this.healthData[off] = unit.pos % this.mapW;
-    this.healthData[off + 1] = (unit.pos - this.healthData[off]) / this.mapW;
+    this.healthUnits[this.healthCount] = unit;
     this.healthData[off + 2] = progress;
     this.healthCount++;
   }
 
   /** Emit one gold pip instance per veterancy level, stacked by slot index. */
   private pushVeterancy(unit: UnitState): void {
-    const x = unit.pos % this.mapW;
-    const y = (unit.pos - x) / this.mapW;
     for (let slot = 0; slot < unit.veterancy; slot++) {
       if (this.veterancyCount >= this.maxBars) return;
       const off = this.veterancyCount * FLOATS_PER_INSTANCE;
-      this.veterancyData[off] = x;
-      this.veterancyData[off + 1] = y;
+      this.veterancyUnits[this.veterancyCount] = unit;
       this.veterancyData[off + 2] = slot; // vertical stack slot, read by the shader
       this.veterancyCount++;
     }

@@ -2,6 +2,7 @@ import { GameMap, TileRef } from "@openfront/engine-api/game/GameMap";
 import {
   Cell,
   ColoredTeams,
+  CommandableUnits,
   Difficulty,
   Duos,
   EmojiMessage,
@@ -2024,7 +2025,7 @@ export class GameImpl implements Game {
         .units()
         .filter(
           (u) =>
-            u.type() === UnitType.Warship ||
+            CommandableUnits.has(u.type()) ||
             u.type() === UnitType.TransportShip,
         );
 

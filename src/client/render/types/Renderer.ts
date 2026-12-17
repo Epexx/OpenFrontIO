@@ -105,6 +105,8 @@ export interface UnitState {
   isActive: boolean;
   reachedTarget: boolean;
   retreating: boolean;
+  /** On the ground at an airfield, or in a port (planes and warships). */
+  docked?: boolean;
   targetable: boolean;
   waitTicks: number;
   markedForDeletion: number | false; // -1 -> false, else tick

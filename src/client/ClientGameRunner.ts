@@ -842,9 +842,9 @@ function mountWebGLFrameLoop(
     cb?.(performance.now());
   };
 
-  // Move-target chevrons: when the player issues a warship move, show the
+  // Move-target chevrons: when the player sends units somewhere, show the
   // animated chevron pass at the target tile. The renderer needs the target's
-  // tile x/y and the warship's owner smallID (so the chevrons use the right
+  // tile x/y and the units' owner smallID (so the chevrons use the right
   // color).
   eventBus.on(MoveWarshipIntentEvent, (e) => {
     const tile = e.tile;
@@ -1662,6 +1662,9 @@ export class ClientGameRunner {
       return;
     }
     if (this.gameView.inSpawnPhase()) {
+      return;
+    }
+    if (this.renderer.uiState.unitsTakeClick?.(tile)) {
       return;
     }
     if (this.myPlayer === null) {

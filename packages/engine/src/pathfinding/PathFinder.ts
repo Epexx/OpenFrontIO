@@ -1,6 +1,7 @@
 import { GameMap, TileRef } from "@openfront/engine-api/game/GameMap";
 import { Game } from "../game/Game";
 import { TrainStation } from "../game/TrainStation";
+import { AStarLand, LandComponents } from "./algorithms/AStar.Land";
 import { AStarRail } from "./algorithms/AStar.Rail";
 import { AStarWater } from "./algorithms/AStar.Water";
 import { AirPathFinder } from "./PathFinder.Air";
@@ -183,6 +184,35 @@ function sharedRailChain(game: Game): PathFinder<TileRef> {
   return chain;
 }
 
+// Shared land-pathfinder chain for tanks. As for rails, the scratch arrays
+// are the size of the minimap and the search reads terrain live, so one
+// engine per game serves every tank.
+const _landChainCache = new WeakMap<
+  Game,
+  { components: LandComponents; chain: PathFinder<TileRef> }
+>();
+
+function sharedLandChain(game: Game) {
+  let cached = _landChainCache.get(game);
+  if (cached === undefined) {
+    const miniMap = game.miniMap();
+    const components = new LandComponents(miniMap);
+    const chain = PathFinderBuilder.create(new AStarLand(miniMap, components))
+      .wrap((pf) => new MiniMapTransformer(pf, game.map(), miniMap))
+      .build();
+    cached = { components, chain };
+    _landChainCache.set(game, cached);
+  }
+  return cached;
+}
+
+/** Whether a tank can drive from one land tile to the other, rivers included. */
+export function canDriveBetween(game: Game, a: TileRef, b: TileRef): boolean {
+  const mini = game.miniMap();
+  const toMini = (t: TileRef) => mini.ref(game.x(t) >> 1, game.y(t) >> 1);
+  return sharedLandChain(game).components.connected(toMini(a), toMini(b));
+}
+
 /**
  * Pathfinders that require Game - simulation layer only
  */
@@ -203,6 +233,13 @@ export class PathFinding {
   static Rail(game: Game): SteppingPathFinder<TileRef> {
     return new PathFinderStepper(
       sharedRailChain(game),
+      tileStepperConfig(game),
+    );
+  }
+
+  static Land(game: Game): SteppingPathFinder<TileRef> {
+    return new PathFinderStepper(
+      sharedLandChain(game).chain,
       tileStepperConfig(game),
     );
   }

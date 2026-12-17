@@ -1,5 +1,5 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { UnitType } from "@openfront/engine-api/game/GameTypes";
+import { Planes, UnitType } from "@openfront/engine-api/game/GameTypes";
 import { PseudoRandom } from "@openfront/engine-lib/PseudoRandom";
 import {
   zInt,
@@ -65,7 +65,9 @@ export class ShellExecution implements Execution {
       this.destroyAtTick = this.mg.ticks() + this.mg.config().shellLifetime();
     }
 
-    for (let i = 0; i < 3; i++) {
+    // Planes are as fast as a shell fired at a ship, so theirs fly faster.
+    const speed = Planes.has(this.target.type()) ? 8 : 3;
+    for (let i = 0; i < speed; i++) {
       const result = this.pathFinder.next(
         this.shell.tile(),
         this.target.tile(),

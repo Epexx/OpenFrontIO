@@ -1,8 +1,12 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  CommandableUnits,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import { zNum, zPlayerRef } from "@openfront/engine-lib/snapshot/SnapshotType";
 import { z } from "zod";
-import { Execution, Game, Player } from "../game/Game";
+import { Execution, Game, Player, Unit } from "../game/Game";
+import { canDriveBetween } from "../pathfinding/PathFinder";
 import { execSnapshotType } from "../snapshot/ExecutionSnapshot";
 import type {
   ExecRecord,
@@ -10,6 +14,10 @@ import type {
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
 
+/**
+ * Sends warships, tanks and planes to a tile. Named for the warships it was
+ * written for; the intent and its stored records keep that name.
+ */
 export class MoveWarshipExecution implements Execution {
   constructor(
     private owner: Player,
@@ -24,29 +32,48 @@ export class MoveWarshipExecution implements Execution {
     }
     // Get water component of new TargetTile for connectivity check
     const newPatrolTileWaterComponent = mg.getWaterComponent(this.position);
-    // Cache warship list and build a lookup map — avoids repeated iteration
-    const warshipMap = new Map(
-      this.owner.units(UnitType.Warship).map((u) => [u.id(), u]),
+    // Cache the unit list and build a lookup map — avoids repeated iteration
+    const unitMap = new Map(
+      this.owner.units(CommandableUnits.types).map((u) => [u.id(), u]),
     );
-    // Deduplicate ids so each warship is only moved once
+    // Deduplicate ids so each unit is only moved once
     for (const unitId of new Set(this.unitIds)) {
-      const warship = warshipMap.get(unitId);
-      if (!warship) {
-        console.warn(`MoveWarshipExecution: warship ${unitId} not found`);
+      const unit = unitMap.get(unitId);
+      if (!unit) {
+        console.warn(`MoveWarshipExecution: unit ${unitId} not found`);
         continue;
       }
-      if (!warship.isActive()) {
-        console.warn(`MoveWarshipExecution: warship ${unitId} is not active`);
+      if (!unit.isActive()) {
+        console.warn(`MoveWarshipExecution: unit ${unitId} is not active`);
         continue;
       }
-      // Do not update the warship's patrolTile if it is in a different Water Component
-      if (!mg.hasWaterComponent(warship.tile(), newPatrolTileWaterComponent!)) {
+      if (!this.canReach(mg, unit, newPatrolTileWaterComponent)) {
         continue;
       }
-      warship.updateWarshipState({
+      unit.updateWarshipState({
         patrolTile: this.position,
       });
-      warship.setTargetTile(undefined);
+      unit.setTargetTile(undefined);
+    }
+  }
+
+  private canReach(
+    mg: Game,
+    unit: Unit,
+    waterComponent: number | null,
+  ): boolean {
+    switch (unit.type()) {
+      case UnitType.Warship:
+        // Not into a different water component
+        return mg.hasWaterComponent(unit.tile(), waterComponent!);
+      case UnitType.Tank:
+        return (
+          mg.isLand(this.position) &&
+          !mg.isImpassable(this.position) &&
+          canDriveBetween(mg, unit.tile(), this.position)
+        );
+      default:
+        return true; // planes fly anywhere
     }
   }
 

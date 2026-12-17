@@ -109,6 +109,9 @@ export const GraphicsOverridesSchema = z
         plainsColor: z.string(),
         highlandColor: z.string(),
         mountainColor: z.string(),
+        // Relief, blended ground colors and moving water. Disable to improve
+        // performance, or for the flat look.
+        detail: z.boolean(),
       })
       .partial(),
     lighting: z

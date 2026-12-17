@@ -20,14 +20,18 @@ import type {
   SnapshotReader,
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
+import { BomberExecution } from "./BomberExecution";
 import { CityExecution } from "./CityExecution";
 import { DefensePostExecution } from "./DefensePostExecution";
 import { FactoryExecution } from "./FactoryExecution";
+import { FighterExecution } from "./FighterExecution";
 import { MirvExecution } from "./MIRVExecution";
 import { MissileSiloExecution } from "./MissileSiloExecution";
+import { NoOpExecution } from "./NoOpExecution";
 import { NukeExecution } from "./NukeExecution";
 import { PortExecution } from "./PortExecution";
 import { SAMLauncherExecution } from "./SAMLauncherExecution";
+import { TankExecution } from "./TankExecution";
 import { WarshipExecution } from "./WarshipExecution";
 
 /**
@@ -49,6 +53,9 @@ export function structureExecution(structure: Unit): Execution {
       return new CityExecution(structure);
     case UnitType.Factory:
       return new FactoryExecution(structure);
+    case UnitType.Airfield:
+      // Does nothing by itself: its planes look it up when they need it.
+      return new NoOpExecution();
     default:
       throw new Error(`${structure.type()} is not a structure`);
   }
@@ -91,7 +98,7 @@ export class ConstructionExecution implements Execution {
   tick(ticks: number): void {
     if (this.structure === null) {
       const info = this.mg.unitInfo(this.constructionType);
-      // For non-structure units (nukes/warship), charge once and delegate to specialized executions.
+      // For non-structure units (nukes/warships/tanks/planes), charge once and delegate to specialized executions.
       const isStructure = this.isStructure(this.constructionType);
       if (!isStructure) {
         // Defer validation and gold deduction to the specific execution
@@ -216,12 +223,28 @@ export class ConstructionExecution implements Execution {
           new WarshipExecution({ owner: player, patrolTile: this.tile }),
         );
         break;
+      case UnitType.Tank:
+        this.mg.addExecution(
+          new TankExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Fighter:
+        this.mg.addExecution(
+          new FighterExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
+      case UnitType.Bomber:
+        this.mg.addExecution(
+          new BomberExecution({ owner: player, patrolTile: this.tile }),
+        );
+        break;
       case UnitType.Port:
       case UnitType.MissileSilo:
       case UnitType.DefensePost:
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         this.mg.addExecution(structureExecution(this.structure!));
         break;
       default:
@@ -240,6 +263,7 @@ export class ConstructionExecution implements Execution {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         return true;
       default:
         return false;

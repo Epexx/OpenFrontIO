@@ -1,6 +1,7 @@
 import {
   BuildableUnit,
   BuildMenus,
+  CommandableUnits,
   Gold,
   PlayerBuildableUnitType,
   UnitType,
@@ -42,7 +43,22 @@ interface BuildNeeds {
   gold: Gold;
   hasSilo: boolean;
   hasPort: boolean;
+  hasFactory: boolean;
+  hasAirfield: boolean;
+  /** Every place for a plane in the player's airfields is taken. */
+  airfieldsFull: boolean;
 }
+
+/** The structure each unit comes from, for the ones that need one. */
+const REQUIRED_STRUCTURE: Partial<Record<UnitType, string>> = {
+  [UnitType.Warship]: "unit_type.port",
+  [UnitType.Tank]: "unit_type.factory",
+  [UnitType.Fighter]: "unit_type.airfield",
+  [UnitType.Bomber]: "unit_type.airfield",
+  [UnitType.AtomBomb]: "unit_type.missile_silo",
+  [UnitType.HydrogenBomb]: "unit_type.missile_silo",
+  [UnitType.MIRV]: "unit_type.missile_silo",
+};
 
 // Look. Sizes, colours, radii and spacing of each part live here, so a
 // change of look is one edit. The templates below only hold structure.
@@ -51,12 +67,12 @@ interface BuildNeeds {
 // count goes from 9 to 10, and wider when its count needs it (1.19K), so the
 // count never spills over the tiles beside it. The side padding keeps a wide
 // count off the border.
-// The column's scroller gets 100dvh - 5.5rem and ten tiles need ten heights
-// plus nine 2px gaps (1.125rem), so on short screens the tiles shrink, down
-// to 36px, instead of scrolling. From 586px tall they stay 48px. Without a
+// The column's scroller gets 100dvh - 5.5rem and 14 tiles need 14 heights
+// plus 13 2px gaps (1.625rem), so on short screens the tiles shrink, down
+// to 36px, instead of scrolling. From 786px tall they stay 48px. Without a
 // mouse the column is 30px wide, for its 24px icons.
 const TILE =
-  "relative flex w-full items-center justify-center rounded-sm border px-0.5 text-white cursor-pointer transition-colors h-7.5 lg:min-w-11 side-bar:h-[clamp(2.25rem,calc((100dvh/var(--hud-zoom,1)-6.625rem)/10),3rem)] side-bar:min-w-6.5";
+  "relative flex w-full items-center justify-center rounded-sm border px-0.5 text-white cursor-pointer transition-colors h-7.5 lg:min-w-11 side-bar:h-[clamp(2.25rem,calc((100dvh/var(--hud-zoom,1)-7.125rem)/14),3rem)] side-bar:min-w-6.5";
 // The armed unit (picked, waiting for a spot on the map) is filled blue.
 const TILE_SELECTION = {
   idle: "border-white/15 pointer-fine:hover:bg-white/10 active:bg-white/15",
@@ -87,6 +103,14 @@ const ICON_STATE: Record<BuildState, string> = {
 // HOTKEY_LOCKED).
 // Without a keyboard (a touch screen nobody has typed on) there are no keys
 // to show: the column's icons are then 24px (KEYLESS).
+/** Most tiles that fit the panel's width from lg in a single row. */
+const MAX_UNITS_IN_ONE_ROW = 10;
+const ONE_ROW =
+  "grid-rows-1 grid-flow-col auto-cols-fr lg:auto-cols-max lg:w-fit lg:mx-auto";
+// From lg: structures on top, what they send out below. Landscape phones have
+// the width of the panel but not the height, so there it stays one row.
+const TWO_ROWS =
+  "max-lg:grid-rows-1 max-lg:grid-flow-col max-lg:auto-cols-fr lg:grid-cols-7";
 const CONTENT =
   "grid min-w-0 grid-rows-[0.75rem_0.625rem] items-center gap-x-0.5 gap-y-0.5 side-bar:size-full side-bar:[container-type:size] side-bar:grid-cols-1 side-bar:grid-rows-[1fr_auto_1fr] side-bar:gap-0 side-bar:justify-items-center";
 const ICON = "col-start-1 row-span-2 side-bar:row-[2]";
@@ -161,7 +185,14 @@ export class UnitDisplay extends LitElement implements Controller {
   public inputHandler: InputHandler;
   private playerBuildables: BuildableUnit[] | null = null;
   // What this render builds from, read once in willUpdate().
-  private needs: BuildNeeds = { gold: 0n, hasSilo: false, hasPort: false };
+  private needs: BuildNeeds = {
+    gold: 0n,
+    hasSilo: false,
+    hasPort: false,
+    hasFactory: false,
+    hasAirfield: false,
+    airfieldsFull: false,
+  };
   // drawnState() as of the bar's last render, whatever asked for it.
   private lastDrawnState: string | null = null;
   // A measure of the hidden actions waits for the next frame.
@@ -170,6 +201,10 @@ export class UnitDisplay extends LitElement implements Controller {
   private keyboardLayout = new KeyboardLayoutController(this);
   private _cities = 0;
   private _warships = 0;
+  private _airfields = 0;
+  private _tanks = 0;
+  private _fighters = 0;
+  private _bombers = 0;
   private _factories = 0;
   private _missileSilo = 0;
   private _port = 0;
@@ -718,10 +753,17 @@ export class UnitDisplay extends LitElement implements Controller {
   // reads them once here instead of once per tile.
   private buildNeeds(): BuildNeeds {
     const player = this.game?.myPlayer();
+    const places =
+      (player?.totalUnitLevels(UnitType.Airfield) ?? 0) *
+      (this.game?.config().planesPerAirfieldLevel() ?? 0);
+    const planes = player?.units(UnitType.Fighter, UnitType.Bomber).length ?? 0;
     return {
       gold: player?.gold() ?? 0n,
       hasSilo: (player?.units(UnitType.MissileSilo).length ?? 0) > 0,
       hasPort: (player?.units(UnitType.Port).length ?? 0) > 0,
+      hasFactory: (player?.units(UnitType.Factory).length ?? 0) > 0,
+      hasAirfield: places > 0,
+      airfieldsFull: places > 0 && planes >= places,
     };
   }
 
@@ -737,6 +779,13 @@ export class UnitDisplay extends LitElement implements Controller {
       case UnitType.Warship:
         if (!needs.hasPort) return "locked";
         break;
+      case UnitType.Tank:
+        if (!needs.hasFactory) return "locked";
+        break;
+      case UnitType.Fighter:
+      case UnitType.Bomber:
+        if (!needs.hasAirfield || needs.airfieldsFull) return "locked";
+        break;
     }
     return this.cost(item) <= needs.gold ? "ready" : "poor";
   }
@@ -751,10 +800,14 @@ export class UnitDisplay extends LitElement implements Controller {
     state: Exclude<BuildState, "ready">,
   ): string {
     if (state === "poor") return translateText("build_menu.not_enough_money");
+    if (
+      (item === UnitType.Fighter || item === UnitType.Bomber) &&
+      this.needs.airfieldsFull
+    ) {
+      return translateText("build_menu.airfields_full");
+    }
     return translateText("build_menu.requires", {
-      unit: translateText(
-        item === UnitType.Warship ? "unit_type.port" : "unit_type.missile_silo",
-      ),
+      unit: translateText(REQUIRED_STRUCTURE[item] ?? "unit_type.missile_silo"),
     });
   }
 
@@ -781,6 +834,10 @@ export class UnitDisplay extends LitElement implements Controller {
     this._samLauncher = player.totalUnitLevels(UnitType.SAMLauncher);
     this._factories = player.totalUnitLevels(UnitType.Factory);
     this._warships = player.totalUnitLevels(UnitType.Warship);
+    this._airfields = player.totalUnitLevels(UnitType.Airfield);
+    this._tanks = player.totalUnitLevels(UnitType.Tank);
+    this._fighters = player.totalUnitLevels(UnitType.Fighter);
+    this._bombers = player.totalUnitLevels(UnitType.Bomber);
     // Most ticks change nothing the bar shows: it draws again only when
     // something did since it last drew, or while a tooltip (with its live
     // cost) is open.
@@ -813,6 +870,10 @@ export class UnitDisplay extends LitElement implements Controller {
       this._missileSilo,
       this._samLauncher,
       this._warships,
+      this._airfields,
+      this._tanks,
+      this._fighters,
+      this._bombers,
       ...BuildMenus.types.map((type) => this.buildState(type, needs)),
     ].join();
   }
@@ -856,7 +917,9 @@ export class UnitDisplay extends LitElement implements Controller {
           @scroll=${this.onScroll}
         >
           <div
-            class="unit-display-grid grid gap-0.5 lg:gap-1 grid-rows-1 grid-flow-col auto-cols-fr lg:auto-cols-max lg:w-fit lg:mx-auto side-bar:grid-rows-none side-bar:grid-flow-row side-bar:grid-cols-1"
+            class="unit-display-grid grid gap-0.5 lg:gap-1 ${
+              this.enabledUnitCount > MAX_UNITS_IN_ONE_ROW ? TWO_ROWS : ONE_ROW
+            } side-bar:grid-rows-none side-bar:grid-flow-row side-bar:grid-cols-1"
           >
             ${this.renderUnitItem(
               "city",
@@ -907,6 +970,14 @@ export class UnitDisplay extends LitElement implements Controller {
               needs,
             )}
             ${this.renderUnitItem(
+              "airfield",
+              this._airfields,
+              UnitType.Airfield,
+              "airfield",
+              this.getHotkey("buildAirfield", "Shift+Digit1"),
+              needs,
+            )}
+            ${this.renderUnitItem(
               "warship",
               this._warships,
               UnitType.Warship,
@@ -936,6 +1007,30 @@ export class UnitDisplay extends LitElement implements Controller {
               UnitType.MIRV,
               "mirv",
               this.getHotkey("buildMIRV", "Digit0"),
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "tank",
+              this._tanks,
+              UnitType.Tank,
+              "tank",
+              this.getHotkey("buildTank", "Shift+Digit2"),
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "fighter",
+              this._fighters,
+              UnitType.Fighter,
+              "fighter",
+              this.getHotkey("buildFighter", "Shift+Digit3"),
+              needs,
+            )}
+            ${this.renderUnitItem(
+              "bomber",
+              this._bombers,
+              UnitType.Bomber,
+              "bomber",
+              this.getHotkey("buildBomber", "Shift+Digit4"),
               needs,
             )}
           </div>
@@ -1181,6 +1276,16 @@ export class UnitDisplay extends LitElement implements Controller {
         <div class="p-2">
           ${translateText("build_menu.desc." + tooltip.structureKey)}
         </div>
+        ${
+          CommandableUnits.has(tooltip.unitType) &&
+          tooltip.unitType !== UnitType.Warship
+            ? html`<div
+                class="mt-1 px-2 py-1 text-[10px] text-cyan-300 border-t border-white/10"
+              >
+                ${translateText("build_menu.command_hint")}
+              </div>`
+            : null
+        }
         ${
           tooltip.unitType === UnitType.Warship && Platform.hasKeyboard
             ? html`<div

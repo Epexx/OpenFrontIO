@@ -43,6 +43,7 @@ export class TerritoryPass {
   private uSaturation: WebGLUniformLocation;
   private uTerritoryAlpha: WebGLUniformLocation;
   private uAltFillAlpha: WebGLUniformLocation;
+  private uDetail: WebGLUniformLocation;
   private highlightOwner = 0;
   private isTeamMode = false;
 
@@ -195,6 +196,8 @@ export class TerritoryPass {
     gl.uniform1i(gl.getUniformLocation(this.program, "uDefenseCoverageTex"), 7);
     gl.uniform1i(gl.getUniformLocation(this.program, "uBorderTex"), 8);
     gl.uniform1i(gl.getUniformLocation(this.program, "uAffiliation"), 9);
+    gl.uniform1i(gl.getUniformLocation(this.program, "uRelief"), 10);
+    this.uDetail = gl.getUniformLocation(this.program, "uDetail")!;
 
     this.vao = createMapQuad(gl, mapW, mapH);
 
@@ -418,7 +421,8 @@ export class TerritoryPass {
   }
 
   /** Draw territory fill + stale-nuke ground. Blending must be enabled by caller. */
-  draw(cameraMatrix: Float32Array): void {
+  /** @param relief - lights the fill (TerrainPass.relief()); null = flat */
+  draw(cameraMatrix: Float32Array, relief: WebGLTexture | null = null): void {
     this.flushTileTexture();
 
     const gl = this.gl;
@@ -448,6 +452,7 @@ export class TerritoryPass {
     gl.uniform1f(this.uSaturation, mo.territorySaturation);
     gl.uniform1f(this.uTerritoryAlpha, mo.territoryAlpha);
     gl.uniform1f(this.uAltFillAlpha, this.settings.altView.fillAlpha);
+    gl.uniform1i(this.uDetail, relief !== null ? 1 : 0);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tileTex);
@@ -474,6 +479,10 @@ export class TerritoryPass {
     if (this.affiliationTex) {
       gl.activeTexture(gl.TEXTURE9);
       gl.bindTexture(gl.TEXTURE_2D, this.affiliationTex);
+    }
+    if (relief !== null) {
+      gl.activeTexture(gl.TEXTURE10);
+      gl.bindTexture(gl.TEXTURE_2D, relief);
     }
 
     gl.bindVertexArray(this.vao);

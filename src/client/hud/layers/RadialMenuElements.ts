@@ -31,6 +31,13 @@ import {
   BuildUnitIntentEvent,
   SendUpgradeStructureIntentEvent,
 } from "../../Transport";
+
+/** Units also offered on the player's own land: tanks rally there, fighters guard it. */
+const HOME_UNITS: readonly PlayerBuildableUnitType[] = [
+  UnitType.Tank,
+  UnitType.Fighter,
+];
+
 const allianceIcon = assetUrl("images/AllianceIconWhite.svg");
 const boatIcon = assetUrl("images/BoatIconWhite.svg");
 const buildIcon = assetUrl("images/BuildIconWhite.svg");
@@ -405,6 +412,7 @@ function getAllEnabledUnits(
 
   if (myPlayer) {
     Structures.types.forEach(addIfEnabled);
+    HOME_UNITS.forEach(addIfEnabled);
   } else {
     BuildableAttacks.types.forEach(addIfEnabled);
   }
@@ -428,7 +436,8 @@ function createMenuElements(
         unitTypes.has(item.unitType) &&
         (filterType === "attack"
           ? BuildableAttacks.has(item.unitType)
-          : !BuildableAttacks.has(item.unitType)),
+          : !BuildableAttacks.has(item.unitType) ||
+            HOME_UNITS.includes(item.unitType)),
     )
     .map((item: BuildItemDisplay) => {
       return {

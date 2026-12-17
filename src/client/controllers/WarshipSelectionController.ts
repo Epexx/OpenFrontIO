@@ -1,5 +1,10 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { Cell, UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  Cell,
+  CommandableUnits,
+  Planes,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import { EventBus } from "@openfront/shared/EventBus";
 import { Controller } from "../Controller";
 import {
@@ -16,12 +21,18 @@ import {
 import { MapRenderer } from "../render/gl";
 import { TransformHandler } from "../TransformHandler";
 import { MoveWarshipIntentEvent } from "../Transport";
+import { UIState } from "../UIState";
 import { GameView, UnitView } from "../view";
 
 const WARSHIP_SELECTION_RADIUS = 10;
 
+/** Tiles from a click within which a tank or plane is picked: less than for a
+ * warship, as a click on land also attacks. */
+const LAND_SELECTION_RADIUS = 6;
+
 /**
- * Controller for warship selection state + click handling.
+ * Controller for selecting and ordering warships, tanks and planes (named for
+ * the warships it was written for) + click handling.
  *
  * Drawing for selection boxes (single + multi) lives in the WebGL
  * SelectionBoxPass (forwarded via UnitSelectionEvent from ClientGameRunner).
@@ -48,7 +59,10 @@ export class WarshipSelectionController implements Controller {
     private eventBus: EventBus,
     private transformHandler: TransformHandler,
     private view: MapRenderer,
-  ) {}
+    private uiState?: UIState,
+  ) {
+    if (uiState) uiState.unitsTakeClick = (tile) => this.handlesClick(tile);
+  }
 
   tick() {
     // Prune any destroyed warships from the multi-selection so callers
@@ -137,19 +151,22 @@ export class WarshipSelectionController implements Controller {
   }
 
   /**
-   * Find player-owned warships near the given cell, sorted by distance.
+   * Find the player's own units that take orders near the given cell, sorted
+   * by distance.
    */
-  private findWarshipsNearCell(clickRef: TileRef): UnitView[] {
+  private findUnitsNearCell(clickRef: TileRef): UnitView[] {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return [];
     return this.game
-      .units(UnitType.Warship)
+      .units(...CommandableUnits.types)
       .filter(
         (unit) =>
           unit.isActive() &&
           unit.owner() === myPlayer &&
           this.game.manhattanDist(unit.tile(), clickRef) <=
-            WARSHIP_SELECTION_RADIUS,
+            (unit.type() === UnitType.Warship
+              ? WARSHIP_SELECTION_RADIUS
+              : LAND_SELECTION_RADIUS),
       )
       .sort(
         (a, b) =>
@@ -158,11 +175,38 @@ export class WarshipSelectionController implements Controller {
       );
   }
 
+  /** Whether the unit can be sent to the tile; the engine checks the route. */
+  private canOrderTo(unit: UnitView, tile: TileRef): boolean {
+    if (Planes.has(unit.type())) return true;
+    return this.game.isWater(tile) === (unit.type() === UnitType.Warship);
+  }
+
+  /** The selected units that can go to the tile. */
+  private orderable(tile: TileRef): UnitView[] {
+    const myPlayer = this.game.myPlayer();
+    const selected = this.selectedUnit
+      ? [this.selectedUnit]
+      : this.multiSelectedWarships;
+    return selected.filter(
+      (u) => u.isActive() && u.owner() === myPlayer && this.canOrderTo(u, tile),
+    );
+  }
+
+  /**
+   * Whether a click on the tile is for units rather than an attack: it sends
+   * the selected ones there, or picks one up.
+   */
+  handlesClick(tile: TileRef): boolean {
+    if (this.selectedUnit || this.multiSelectedWarships.length > 0) {
+      return this.orderable(tile).length > 0;
+    }
+    return !this.game.isWater(tile) && this.findUnitsNearCell(tile).length > 0;
+  }
+
   /**
    * Resolve a left-click in the world:
-   *  - multi-selected warships present + clicked water → move them all
-   *  - single selected warship + clicked water → move it, then deselect
-   *  - otherwise → if there's a nearby warship, select the closest one
+   *  - units selected and some can go to the tile → send those, then deselect
+   *  - otherwise → if there's one of the player's units nearby, select it
    */
   private onMouseUp(
     event: MouseUpEvent,
@@ -177,30 +221,25 @@ export class WarshipSelectionController implements Controller {
       if (!this.game.isValidCoord(cell.x, cell.y)) return;
       clickRef = this.game.ref(cell.x, cell.y);
     }
-    if (!this.game.isWater(clickRef)) return;
+    // The click places what is being built.
+    if (this.uiState && this.uiState.ghostStructure !== null) return;
 
-    if (this.multiSelectedWarships.length > 0) {
-      const myPlayer = this.game.myPlayer();
-      const activeIds = this.multiSelectedWarships
-        .filter((u) => u.isActive() && u.owner() === myPlayer)
-        .map((u) => u.id());
-
-      if (activeIds.length > 0) {
-        this.eventBus.emit(new MoveWarshipIntentEvent(activeIds, clickRef));
-      }
-      this.eventBus.emit(new UnitSelectionEvent(null, false));
-      return;
-    }
-
-    if (this.selectedUnit) {
-      this.eventBus.emit(
-        new MoveWarshipIntentEvent([this.selectedUnit.id()], clickRef),
+    if (this.selectedUnit || this.multiSelectedWarships.length > 0) {
+      const ids = this.orderable(clickRef).map((u) => u.id());
+      // A warship sent to land, say: keep the selection and wait for a click
+      // it can follow.
+      const anyLeft = [this.selectedUnit, ...this.multiSelectedWarships].some(
+        (u) => u?.isActive(),
       );
+      if (ids.length === 0 && anyLeft) return;
+      if (ids.length > 0) {
+        this.eventBus.emit(new MoveWarshipIntentEvent(ids, clickRef));
+      }
       this.eventBus.emit(new UnitSelectionEvent(this.selectedUnit, false));
       return;
     }
 
-    nearbyWarships ??= this.findWarshipsNearCell(clickRef);
+    nearbyWarships ??= this.findUnitsNearCell(clickRef);
     if (nearbyWarships.length > 0) {
       this.eventBus.emit(new UnitSelectionEvent(nearbyWarships[0], true));
     }
@@ -229,7 +268,7 @@ export class WarshipSelectionController implements Controller {
       }
       return;
     }
-    if (!this.game.isWater(clickRef)) {
+    if (!this.game.isWater(clickRef) && !this.handlesClick(clickRef)) {
       this.eventBus.emit(new ContextMenuEvent(event.x, event.y));
       return;
     }
@@ -237,7 +276,7 @@ export class WarshipSelectionController implements Controller {
       this.onMouseUp(new MouseUpEvent(event.x, event.y), clickRef);
       return;
     }
-    const nearbyWarships = this.findWarshipsNearCell(clickRef);
+    const nearbyWarships = this.findUnitsNearCell(clickRef);
     if (nearbyWarships.length > 0) {
       this.onMouseUp(
         new MouseUpEvent(event.x, event.y),
@@ -250,8 +289,8 @@ export class WarshipSelectionController implements Controller {
   }
 
   /**
-   * Resolve a shift+drag selection box: gather all player-owned warships
-   * whose screen position falls inside the rectangle.
+   * Resolve a shift+drag selection box: gather the player's warships, tanks
+   * and planes whose screen position falls inside the rectangle.
    */
   private onSelectionBoxComplete(event: WarshipSelectionBoxCompleteEvent) {
     const x1 = Math.min(event.startX, event.endX);
@@ -262,7 +301,8 @@ export class WarshipSelectionController implements Controller {
     const myPlayer = this.game.myPlayer();
     if (!myPlayer) return;
 
-    const selected = this.game.units(UnitType.Warship).filter((unit) => {
+    const units = this.game.units(...CommandableUnits.types);
+    const selected = units.filter((unit) => {
       if (!unit.isActive() || unit.owner() !== myPlayer) return false;
       const screen = this.transformHandler.worldToScreenCoordinates(
         new Cell(this.game.x(unit.tile()), this.game.y(unit.tile())),

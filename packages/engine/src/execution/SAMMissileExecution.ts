@@ -1,5 +1,9 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { MessageType, UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  MessageType,
+  Planes,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import { NukeType } from "@openfront/engine-api/StatsSchemas";
 import {
   zNum,
@@ -65,26 +69,39 @@ export class SAMMissileExecution implements Execution {
       UnitType.HydrogenBomb,
       UnitType.MIRVWarhead,
     ];
+    const isPlane = Planes.has(this.target.type());
     if (
       !this.target.isActive() ||
       !this.ownerUnit.isActive() ||
       this.target.owner() === this.SAMMissile.owner() ||
-      !nukesWhitelist.includes(this.target.type())
+      (!isPlane && !nukesWhitelist.includes(this.target.type()))
     ) {
       // Clear the flag so other SAMs can re-target this nuke
-      if (this.target.isActive()) {
+      if (this.target.isActive() && !isPlane) {
         this.target.setTargetedBySAM(false);
       }
       this.SAMMissile.delete(false);
       this.active = false;
       return;
     }
+    // A nuke is met at a point worked out before launch; a plane is followed.
+    if (isPlane) this.targetTile = this.target.tile();
     for (let i = 0; i < this.speed; i++) {
       const result = this.pathFinder.next(
         this.SAMMissile.tile(),
         this.targetTile,
       );
       if (result.status === PathStatus.COMPLETE) {
+        if (isPlane) {
+          this.target.modifyHealth(
+            -this.mg.config().samPlaneDamage(),
+            this._owner,
+          );
+          this.SAMMissile.setReachedTarget();
+          this.SAMMissile.delete(false);
+          this.active = false;
+          return;
+        }
         this.mg.displayMessage(
           "events_display.missile_intercepted",
           MessageType.SAM_HIT,

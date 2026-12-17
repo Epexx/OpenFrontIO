@@ -839,6 +839,17 @@ export class GraphicsAdvancedSettings extends LitElement {
 
   // ---- Effects ----
 
+  private currentTerrainDetail(): boolean {
+    return (
+      this.userSettings.graphicsOverrides().terrain?.detail ??
+      renderDefaults.terrain.detail
+    );
+  }
+
+  private onToggleTerrainDetail() {
+    this.patchTerrain({ detail: !this.currentTerrainDetail() });
+  }
+
   private currentSpecialEffects(): boolean {
     return (
       this.userSettings.graphicsOverrides().passEnabled?.fx ??
@@ -1388,6 +1399,14 @@ export class GraphicsAdvancedSettings extends LitElement {
 
       <!-- ✨ Effects -->
       ${GraphicsAdvancedSettings.section("graphics_setting.section_effects")}
+      <setting-toggle
+        label=${translateText("graphics_setting.terrain_detail_label")}
+        description=${translateText("graphics_setting.terrain_detail_desc")}
+        id="terrain-detail-toggle"
+        .checked=${this.currentTerrainDetail()}
+        @change=${this.onToggleTerrainDetail}
+      ></setting-toggle>
+
       <setting-toggle
         label=${translateText("user_setting.special_effects_label")}
         description=${translateText("user_setting.special_effects_desc")}

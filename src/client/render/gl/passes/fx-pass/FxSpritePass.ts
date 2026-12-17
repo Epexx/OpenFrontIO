@@ -10,7 +10,11 @@ import type { Config } from "@openfront/engine-lib/configuration/Config";
 import type { ConquestFx, DeadUnitFx, RendererConfig } from "../../../types";
 import {
   STRUCTURE_TYPES,
+  UT_BOMB,
+  UT_BOMBER,
+  UT_FIGHTER,
   UT_SHELL,
+  UT_TANK,
   UT_TRAIN,
   UT_WARSHIP,
 } from "../../../types";
@@ -344,10 +348,10 @@ export class FxSpritePass {
   }
 
   /**
-   * Spawn sprite FX for a dead unit. Returns the nuke radius if a nuke
-   * exploded (so the orchestrator can also spawn a shockwave), or null.
+   * Spawn sprite FX for a dead unit.
+   * @param explosions - false when FxBlastPass draws the explosion itself
    */
-  spawnFxForUnit(unit: DeadUnitFx, now: number): void {
+  spawnFxForUnit(unit: DeadUnitFx, now: number, explosions = true): void {
     const typeName = unit.unitType;
     const x = unit.pos % this.mapW;
     const y = (unit.pos - x) / this.mapW;
@@ -355,16 +359,29 @@ export class FxSpritePass {
     const nukeRadius = nukeExplosionRadius(this.settings.fx, typeName);
     if (nukeRadius !== undefined) {
       if (unit.reachedTarget) {
-        this.spawnNukeSprites(x, y, nukeRadius, now, unit.pos);
-      } else {
+        if (explosions) this.pushFx(x, y, FX_NUKE, now);
+        this.spawnNukeDebris(x, y, nukeRadius, now, unit.pos);
+      } else if (explosions) {
         this.pushFx(x, y, FX_SAM_EXPLOSION, now);
       }
       return;
     }
 
     if (typeName === UT_WARSHIP) {
-      this.pushFx(x, y, FX_UNIT_EXPLOSION, now);
+      if (explosions) this.pushFx(x, y, FX_UNIT_EXPLOSION, now);
       this.pushFx(x, y, FX_SINKING_SHIP, now);
+      return;
+    }
+
+    if (!explosions) return;
+
+    if (
+      typeName === UT_TANK ||
+      typeName === UT_FIGHTER ||
+      typeName === UT_BOMBER ||
+      (typeName === UT_BOMB && unit.reachedTarget)
+    ) {
+      this.pushFx(x, y, FX_UNIT_EXPLOSION, now);
       return;
     }
 
@@ -383,15 +400,13 @@ export class FxSpritePass {
     }
   }
 
-  private spawnNukeSprites(
+  private spawnNukeDebris(
     x: number,
     y: number,
     radius: number,
     now: number,
     pos: number,
   ): void {
-    this.pushFx(x, y, FX_NUKE, now);
-
     let debrisIdx = 0;
     const densityScale = this.settings.fx.debrisDensity;
     for (const { type, radiusFactor, density } of DEBRIS_PLAN) {

@@ -10,6 +10,7 @@ import {
   GameType,
   Gold,
   MAX_UPGRADE_AMOUNT,
+  Planes,
   PlayerBuildable,
   PlayerBuildableUnitType,
   PlayerID,
@@ -64,6 +65,7 @@ import {
   within,
 } from "@openfront/engine-lib/Util";
 import { z } from "zod";
+import { canDriveBetween } from "../pathfinding/PathFinder";
 import {
   newPlayerInfo,
   playerInfoData,
@@ -1651,8 +1653,14 @@ export class PlayerImpl implements Player {
         return this.portSpawn(targetTile, validTiles);
       case UnitType.Warship:
         return this.warshipSpawn(targetTile);
+      case UnitType.Tank:
+        return this.tankSpawn(targetTile);
+      case UnitType.Fighter:
+      case UnitType.Bomber:
+        return this.planeSpawn(targetTile);
       case UnitType.Shell:
       case UnitType.SAMMissile:
+      case UnitType.Bomb:
         return targetTile;
       case UnitType.TransportShip:
         return canBuildTransportShip(this.mg, this, targetTile);
@@ -1665,6 +1673,7 @@ export class PlayerImpl implements Player {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
         return this.landBasedStructureSpawn(targetTile, validTiles);
       default:
         assertNever(unitType);
@@ -1768,6 +1777,43 @@ export class PlayerImpl implements Player {
     );
 
     return bestPort?.tile() ?? false;
+  }
+
+  /** The closest factory a tank can drive to `tile` from. */
+  tankSpawn(tile: TileRef): TileRef | false {
+    if (!this.mg.isLand(tile) || this.mg.isImpassable(tile)) {
+      return false;
+    }
+    const factory = findClosestBy(
+      this.units(UnitType.Factory),
+      (f) => this.mg.manhattanDist(f.tile(), tile),
+      (f) =>
+        f.isActive() &&
+        !f.isUnderConstruction() &&
+        canDriveBetween(this.mg, f.tile(), tile),
+    );
+    return factory?.tile() ?? false;
+  }
+
+  /** The closest airfield to `tile`, if the player's airfields have room. */
+  planeSpawn(tile: TileRef): TileRef | false {
+    if (this.mg.isImpassable(tile)) {
+      return false;
+    }
+    let capacity = 0;
+    const ready: Unit[] = [];
+    for (const airfield of this.units(UnitType.Airfield)) {
+      if (!airfield.isActive() || airfield.isUnderConstruction()) continue;
+      ready.push(airfield);
+      capacity += airfield.level() * this.mg.config().planesPerAirfieldLevel();
+    }
+    if (this.units(Planes.types).length >= capacity) {
+      return false;
+    }
+    const airfield = findClosestBy(ready, (a) =>
+      this.mg.euclideanDistSquared(a.tile(), tile),
+    );
+    return airfield?.tile() ?? false;
   }
 
   landBasedUnitSpawn(tile: TileRef): TileRef | false {

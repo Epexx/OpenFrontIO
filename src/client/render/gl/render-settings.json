@@ -22,7 +22,8 @@
     "sandColor": "#CCCB9E",
     "plainsColor": "#BEDC8A",
     "highlandColor": "#DCCB9E",
-    "mountainColor": "#e6e6e6"
+    "mountainColor": "#e6e6e6",
+    "detail": true
   },
   "falloutBloom": {
     "broilSpeedCold": 0.0018,
@@ -151,6 +152,10 @@
       "Missile Silo": {
         "scale": 1.55,
         "iconFill": 0.85
+      },
+      "Airfield": {
+        "scale": 1.12,
+        "iconFill": 0.82
       }
     },
     "highlightOutlineWidth": 0.04,
@@ -213,7 +218,8 @@
     "hBombGlowB": 0.15,
     "hBombGlowStrength": 0.5,
     "hBombGlowInner": 0.45,
-    "untargetableAlpha": 0.6
+    "untargetableAlpha": 0.6,
+    "commandMinPx": 26
   },
   "name": {
     "lerpSpeed": 10,

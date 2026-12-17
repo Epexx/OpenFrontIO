@@ -397,12 +397,33 @@ export class EngineConfig extends Config {
           UnitType.Factory,
           UnitType.Port,
         );
+      case UnitType.Airfield:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(1_000_000, (numUnits + 1) * 250_000),
+          UnitType.Airfield,
+        );
+      case UnitType.Tank:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(600_000, (numUnits + 1) * 150_000),
+          UnitType.Tank,
+        );
+      case UnitType.Fighter:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(800_000, (numUnits + 1) * 200_000),
+          UnitType.Fighter,
+        );
+      case UnitType.Bomber:
+        return this.costWrapper(
+          (numUnits: number) => Math.min(1_500_000, (numUnits + 1) * 400_000),
+          UnitType.Bomber,
+        );
       case UnitType.TransportShip:
       case UnitType.Shell:
       case UnitType.SAMMissile:
       case UnitType.MIRVWarhead:
       case UnitType.TradeShip:
       case UnitType.Train:
+      case UnitType.Bomb:
         return () => 0n;
       default:
         assertNever(type);
@@ -815,5 +836,143 @@ export class EngineConfig extends Config {
 
   defensePostTargettingRange(): number {
     return 75;
+  }
+
+  // --- Tanks ---
+
+  /** How far a defense post shoots at enemy tanks; more than a tank's own gun. */
+  defensePostTankRange(): number {
+    return 45;
+  }
+
+  defensePostTankAttackRate(): number {
+    return 30;
+  }
+
+  /** Health a damaged defense post regains per tick. */
+  defensePostRepair(): number {
+    return 1;
+  }
+
+  tankTargettingRange(): number {
+    return 24;
+  }
+
+  tankShellAttackRate(): number {
+    return 30;
+  }
+
+  /** A tank takes every tile this close to it from the player it was sent at. */
+  tankCaptureRadius(): number {
+    return 3;
+  }
+
+  /** Ticks a tank needs per tile: quicker at home, slower over rough ground. */
+  tankTicksPerTile(terrain: TerrainType, atHome: boolean): number {
+    const base =
+      terrain === TerrainType.Plains
+        ? 2
+        : terrain === TerrainType.Highland
+          ? 3
+          : 4; // mountains, and fording rivers
+    return atHome ? base - 1 : base;
+  }
+
+  /**
+   * Health a tank loses per tile it takes from a player, by how densely the
+   * defender's troops stand. Doubled next to one of their defense posts.
+   */
+  tankDamagePerTile(
+    defender: PlayerLike,
+    defenderHasDefensePost: boolean,
+  ): number {
+    const density = defender.troops() / Math.max(1, defender.numTilesOwned());
+    const damage = within(1 + Math.floor(density / 40), 1, 5);
+    return defenderHasDefensePost ? damage * 2 : damage;
+  }
+
+  tankRepairRange(): number {
+    return 80;
+  }
+
+  /** Health per tick, at home near a factory and out of combat. */
+  tankRepair(): number {
+    return 3;
+  }
+
+  // --- Planes ---
+
+  fighterSpeed(): number {
+    return 3;
+  }
+
+  /** How far from the center of its patrol a fighter circles. */
+  fighterPatrolRadius(): number {
+    return 22;
+  }
+
+  /** How far from its patrol center a fighter picks up targets. */
+  fighterInterceptRange(): number {
+    return 90;
+  }
+
+  fighterGunRange(): number {
+    return 24;
+  }
+
+  fighterShellAttackRate(): number {
+    return 20;
+  }
+
+  bomberSpeed(): number {
+    return 2;
+  }
+
+  bomberBombs(): number {
+    return 6;
+  }
+
+  /** Ticks on the ground before a bomber is loaded again. */
+  bomberRearmTicks(): number {
+    return 80;
+  }
+
+  bombRadius(): number {
+    return 5;
+  }
+
+  /** Damage to a tank, warship, defense post or parked plane under a bomb. */
+  bombUnitDamage(): number {
+    return 260;
+  }
+
+  /** Troops a bomb kills, from the defender's tiles inside its radius. */
+  bombTroopDeaths(defender: PlayerLike, tilesHit: number): number {
+    const density = defender.troops() / Math.max(1, defender.numTilesOwned());
+    return Math.min(defender.troops() * 0.1, density * tilesHit * 4);
+  }
+
+  /** Health below which a plane turns home for repairs, as a percent. */
+  planeRetreatHealthPercent(): number {
+    return 35;
+  }
+
+  /** Health a parked plane regains per tick. */
+  planeRepair(): number {
+    return 5;
+  }
+
+  /** Health a plane loses per tick while its owner has no airfield. */
+  planeFuelLoss(): number {
+    return 2;
+  }
+
+  /** SAMs reach planes less far than they reach bombs. */
+  samPlaneRange(): number {
+    return 60;
+  }
+
+  samPlaneDamage(): number {
+    return 400;
   }
 }

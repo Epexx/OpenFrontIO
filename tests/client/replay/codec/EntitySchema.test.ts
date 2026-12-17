@@ -119,6 +119,7 @@ const playerAlternatives: { [K in keyof PlayerFields]: PlayerFields[K] } = {
 
 const baseUnit: UnitState = {
   id: 99,
+  docked: false,
   unitType: "Warship",
   ownerID: 7,
   lastOwnerID: null,
@@ -150,6 +151,7 @@ const baseUnit: UnitState = {
 
 const unitAlternatives: { [K in keyof UnitFields]: UnitFields[K] } = {
   unitType: "Train",
+  docked: true,
   ownerID: 8,
   lastOwnerID: 7,
   pos: 4_000_000,

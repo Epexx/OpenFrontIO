@@ -31,6 +31,10 @@ const DISABLEABLE_UNITS: [UnitType, string][] = [
   [UnitType.HydrogenBomb, "unit_type.hydrogen_bomb"],
   [UnitType.MIRV, "unit_type.mirv"],
   [UnitType.Factory, "unit_type.factory"],
+  [UnitType.Airfield, "unit_type.airfield"],
+  [UnitType.Tank, "unit_type.tank"],
+  [UnitType.Fighter, "unit_type.fighter"],
+  [UnitType.Bomber, "unit_type.bomber"],
 ];
 
 /** The game's alliance duration in minutes, when the settings don't set one. */

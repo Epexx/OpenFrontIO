@@ -1,4 +1,6 @@
+import { UnitType } from "@openfront/engine-api/game/GameTypes";
 import { zInt, zRef } from "@openfront/engine-lib/snapshot/SnapshotType";
+import { findClosestBy } from "@openfront/engine-lib/Util";
 import { z } from "zod";
 import { Execution, Game, Unit } from "../game/Game";
 import { execSnapshotType } from "../snapshot/ExecutionSnapshot";
@@ -24,9 +26,25 @@ export class DefensePostExecution implements Execution {
     this.mg = mg;
   }
 
+  /** The closest enemy tank in range. */
+  private findTank(): Unit | null {
+    const owner = this.post.owner();
+    const closest = findClosestBy(
+      this.mg.nearbyUnits(
+        this.post.tile(),
+        this.mg.config().defensePostTankRange(),
+        UnitType.Tank,
+      ),
+      ({ distSquared }) => distSquared,
+      ({ unit }) =>
+        unit.owner() !== owner && owner.canAttackPlayer(unit.owner(), true),
+    );
+    return closest?.unit ?? null;
+  }
+
   private shoot() {
     if (this.target === null) return;
-    const shellAttackRate = this.mg.config().defensePostShellAttackRate();
+    const shellAttackRate = this.mg.config().defensePostTankAttackRate();
     if (this.mg.ticks() - this.lastShellAttack > shellAttackRate) {
       this.lastShellAttack = this.mg.ticks();
       this.mg.addExecution(
@@ -57,9 +75,16 @@ export class DefensePostExecution implements Execution {
       return;
     }
 
-    if (this.target !== null && !this.target.isActive()) {
+    this.post.modifyHealth(this.mg.config().defensePostRepair());
+
+    // unitCount is memoised, so posts cost next to nothing until someone has
+    // a tank.
+    if (this.mg.unitCount(UnitType.Tank) === 0) {
       this.target = null;
+      return;
     }
+    this.target = this.findTank();
+    this.shoot();
 
     // TODO: Reconsider how/if defense posts target ships.
     // const ships = this.mg

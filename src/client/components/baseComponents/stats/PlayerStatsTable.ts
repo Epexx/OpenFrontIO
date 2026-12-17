@@ -9,11 +9,17 @@ import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { translateText } from "../../../Utils";
 
+const armyUnits = [
+  "tank",
+  "fgtr",
+  "bmbr",
+] as const satisfies readonly (typeof otherUnits)[number][];
+
 // Display order for the buildings table. Declared as a Record rather than a
 // bare array so `satisfies` fails compilation when a structure is added to
 // `otherUnits` without being placed here — a standalone type-level assertion
-// would trip no-unused-vars. "wshp" is the one deliberate omission: warships
-// are not buildings and have their own section below.
+// would trip no-unused-vars. Warships, tanks and planes are not buildings and
+// have their own sections below.
 const BUILDING_ORDER = {
   city: 1,
   port: 2,
@@ -21,8 +27,9 @@ const BUILDING_ORDER = {
   defp: 4,
   silo: 5,
   saml: 6,
+  airf: 7,
 } as const satisfies Record<
-  Exclude<(typeof otherUnits)[number], "wshp">,
+  Exclude<(typeof otherUnits)[number], "wshp" | (typeof armyUnits)[number]>,
   number
 >;
 
@@ -43,6 +50,10 @@ const UNIT_LABEL_KEYS = {
   saml: "unit_type.sam_launcher",
   silo: "unit_type.missile_silo",
   wshp: "unit_type.warship",
+  airf: "unit_type.airfield",
+  tank: "unit_type.tank",
+  fgtr: "unit_type.fighter",
+  bmbr: "unit_type.bomber",
   abomb: "unit_type.atom_bomb",
   hbomb: "unit_type.hydrogen_bomb",
   mirv: "unit_type.mirv",
@@ -177,6 +188,15 @@ export class PlayerStatsTable extends LitElement {
         ${statsSection("player_stats_table.warship_stats", UNIT_COLUMNS, [
           { values: slots(stats?.units?.wshp, 4) },
         ])}
+        ${statsSection(
+          "player_stats_table.army_stats",
+          UNIT_COLUMNS,
+          armyUnits.map((key) => ({
+            label: UNIT_LABEL_KEYS[key],
+            values: slots(stats?.units?.[key], 4),
+          })),
+          "player_stats_table.army_unit",
+        )}
         ${statsSection(
           "player_stats_table.ship_arrivals",
           [

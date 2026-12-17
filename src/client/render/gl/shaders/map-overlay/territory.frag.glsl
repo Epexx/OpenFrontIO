@@ -29,9 +29,27 @@ uniform float uSaturation;         // 1 = full color, 0 = grayscale
 uniform float uTerritoryAlpha;     // absolute fill opacity; 1 = fully opaque
 uniform sampler2D uAffiliation;    // RGBA8 — alt-view relation colors (row 0)
 uniform float uAltFillAlpha;       // alt-view translucent fill opacity
+uniform int uDetail;               // 1 = light the fill with the land's relief
+uniform sampler2D uRelief;         // RG8 — R = hillshade (0.5 = level); see TerrainRelief
 
 in vec2 vWorldPos;
 out vec4 fragColor;
+
+// How close the point is to a border, 1 on it to 0 three tiles in.
+float borderNearness(ivec2 tc) {
+  const ivec2 AROUND[12] = ivec2[12](
+    ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
+    ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1),
+    ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
+  float nearest = 3.0;
+  for (int i = 0; i < 12; i++) {
+    ivec2 t = tc + AROUND[i];
+    if (texelFetch(uBorderTex, t, 0).r <= 0.25) continue;
+    vec2 gap = max(abs(vWorldPos - (vec2(t) + 0.5)) - 0.5, 0.0);
+    nearest = min(nearest, length(gap));
+  }
+  return 1.0 - nearest / 3.0;
+}
 
 void main() {
   ivec2 tc = ivec2(floor(vWorldPos));
@@ -135,6 +153,15 @@ void main() {
   if (uSaturation != 1.0) {
     float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
     color.rgb = mix(vec3(luma), color.rgb, uSaturation);
+  }
+
+  if (uDetail != 0) {
+    // The border's color bleeds a little way in, and hills show in the fill.
+    vec3 edge = texture(uPalette, vec2(u, 0.75)).rgb;
+    float nearness = borderNearness(tc);
+    color.rgb = mix(color.rgb, edge, nearness * nearness * 0.45);
+    float light = texture(uRelief, vWorldPos / uMapSize).r - 0.5;
+    color.rgb *= 1.0 + clamp(light * 0.5, -0.12, 0.12);
   }
 
   color.a = uTerritoryAlpha;

@@ -220,6 +220,11 @@ export enum UnitType {
   MIRVWarhead = "MIRV Warhead",
   Train = "Train",
   Factory = "Factory",
+  Airfield = "Airfield",
+  Tank = "Tank",
+  Fighter = "Fighter",
+  Bomber = "Bomber",
+  Bomb = "Bomb",
 }
 
 export enum TrainType {
@@ -240,6 +245,25 @@ export const BuildableAttacks = unitTypeGroup([
   UnitType.HydrogenBomb,
   UnitType.MIRV,
   UnitType.Warship,
+  UnitType.Tank,
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/** Aircraft: based at an airfield, fly over any terrain, SAMs can hit them. */
+export const Planes = unitTypeGroup([
+  UnitType.Fighter,
+  UnitType.Bomber,
+] as const);
+
+/**
+ * Units a player selects on the map and gives a destination. They all carry a
+ * WarshipState, whose patrolTile is that destination.
+ */
+export const CommandableUnits = unitTypeGroup([
+  UnitType.Warship,
+  UnitType.Tank,
+  ...Planes.types,
 ] as const);
 
 export const Structures = unitTypeGroup([
@@ -249,6 +273,7 @@ export const Structures = unitTypeGroup([
   UnitType.MissileSilo,
   UnitType.Port,
   UnitType.Factory,
+  UnitType.Airfield,
 ] as const);
 
 export const BuildMenus = unitTypeGroup([

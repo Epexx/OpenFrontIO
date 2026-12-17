@@ -19,10 +19,12 @@ import type { RendererConfig } from "../../../../src/client/render/types";
 
 const failures = vi.hoisted(() => ({
   sprite: null as Error | null,
+  blast: null as Error | null,
   shockwave: null as Error | null,
   attackRing: null as Error | null,
 }));
 const calls = vi.hoisted(() => [] as string[]);
+const spawnArgs = vi.hoisted(() => [] as unknown[][]);
 
 function recorder(name: string, failure: () => Error | null) {
   return class {
@@ -30,9 +32,12 @@ function recorder(name: string, failure: () => Error | null) {
       const err = failure();
       if (err) throw err;
       return new Proxy(this, {
-        get: (_t, method) => () => {
-          calls.push(`${name}.${String(method)}`);
-        },
+        get:
+          (_t, method) =>
+          (...args: unknown[]) => {
+            calls.push(`${name}.${String(method)}`);
+            if (method === "spawnFxForUnit") spawnArgs.push(args);
+          },
       });
     }
   };
@@ -40,6 +45,9 @@ function recorder(name: string, failure: () => Error | null) {
 
 vi.mock("../../../../src/client/render/gl/passes/fx-pass/FxSpritePass", () => ({
   FxSpritePass: recorder("sprite", () => failures.sprite),
+}));
+vi.mock("../../../../src/client/render/gl/passes/fx-pass/FxBlastPass", () => ({
+  FxBlastPass: recorder("blast", () => failures.blast),
 }));
 vi.mock(
   "../../../../src/client/render/gl/passes/fx-pass/FxShockwavePass",
@@ -91,8 +99,10 @@ describe("FxPass sub-pass fallback", () => {
   let consoleError: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    failures.sprite = failures.shockwave = failures.attackRing = null;
+    failures.sprite = failures.blast = null;
+    failures.shockwave = failures.attackRing = null;
     calls.length = 0;
+    spawnArgs.length = 0;
     consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
@@ -129,6 +139,18 @@ describe("FxPass sub-pass fallback", () => {
     expect(calls.some((c) => c.startsWith("shockwave."))).toBe(false);
     expect(calls.some((c) => c.startsWith("attackRing."))).toBe(false);
     expect(consoleError).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws explosions with FxBlastPass, and as sprites when it fails", () => {
+    exercise(makeFxPass());
+    expect(calls.filter((c) => c === "blast.push")).toHaveLength(2);
+    expect(spawnArgs.map((args) => args[2])).toEqual([false, false]);
+
+    spawnArgs.length = calls.length = 0;
+    failures.blast = linkError("FxBlastPass");
+    exercise(makeFxPass());
+    expect(calls.some((c) => c.startsWith("blast."))).toBe(false);
+    expect(spawnArgs.map((args) => args[2])).toEqual([true, true]);
   });
 
   it("still throws on a lost context", () => {

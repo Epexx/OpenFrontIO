@@ -40,6 +40,10 @@ const stats: PlayerStats = {
     silo: [131n, 132n, 133n, 134n],
     fact: [141n, 142n, 143n, 144n],
     wshp: [151n, 152n, 153n, 154n],
+    airf: [161n, 162n, 163n, 164n],
+    tank: [171n, 172n, 173n, 174n],
+    fgtr: [181n, 182n, 183n, 184n],
+    bmbr: [191n, 192n, 193n, 194n],
   },
 };
 
@@ -160,7 +164,7 @@ describe("PlayerStatsTable", () => {
     });
   });
 
-  it("keeps warships out of the buildings table and gives them their own", async () => {
+  it("keeps units out of the buildings table and gives them their own", async () => {
     const table = await renderTable(stats);
 
     const buildings = Array.from(table.querySelectorAll("table")).find(
@@ -168,15 +172,26 @@ describe("PlayerStatsTable", () => {
         text(candidate.querySelector("th")) === "player_stats_table.building",
     );
     expect(buildings, "buildings table should exist").toBeDefined();
-    // The six structures, with the warship row moved to its own section.
-    expect(buildings?.querySelectorAll("tbody tr")).toHaveLength(6);
-    expect(buildings?.textContent).not.toContain("unit_type.warship");
+    // The seven structures; what moves is in sections of its own.
+    expect(buildings?.querySelectorAll("tbody tr")).toHaveLength(7);
+    for (const unit of ["warship", "tank", "fighter", "bomber"]) {
+      expect(buildings?.textContent).not.toContain(`unit_type.${unit}`);
+    }
 
     expect(columnsOf(table, "player_stats_table.warship_stats")).toEqual({
       "player_stats_table.built": "151",
       "player_stats_table.destroyed": "152",
       "player_stats_table.captured": "153",
       "player_stats_table.lost": "154",
+    });
+    expect(
+      columnsOf(table, "player_stats_table.army_stats", "unit_type.fighter"),
+    ).toEqual({
+      "player_stats_table.army_unit": "unit_type.fighter",
+      "player_stats_table.built": "181",
+      "player_stats_table.destroyed": "182",
+      "player_stats_table.captured": "183",
+      "player_stats_table.lost": "184",
     });
   });
 

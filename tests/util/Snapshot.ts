@@ -7,6 +7,7 @@ import { FlatBinaryHeap } from "@openfront/engine/execution/utils/FlatBinaryHeap
 import { Game } from "@openfront/engine/game/Game";
 import { AStar } from "@openfront/engine/pathfinding/algorithms/AStar";
 import { AbstractGraphAStar } from "@openfront/engine/pathfinding/algorithms/AStar.AbstractGraph";
+import { AStarLand } from "@openfront/engine/pathfinding/algorithms/AStar.Land";
 import { AStarRail } from "@openfront/engine/pathfinding/algorithms/AStar.Rail";
 import { AStarWater } from "@openfront/engine/pathfinding/algorithms/AStar.Water";
 import { AStarWaterBounded } from "@openfront/engine/pathfinding/algorithms/AStar.WaterBounded";
@@ -188,6 +189,7 @@ const DERIVED_FIELDS = new Set<string>([
 const OPAQUE_CLASSES: readonly (abstract new (...args: never[]) => unknown)[] =
   [
     AStar,
+    AStarLand,
     AStarRail,
     AStarWater,
     AStarWaterBounded,

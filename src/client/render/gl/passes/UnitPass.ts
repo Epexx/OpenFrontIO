@@ -1,49 +1,44 @@
 /**
  * UnitPass — GPU-rendered mobile unit sprites.
  *
- * Renders all mobile (non-structure) units: boats, nukes, shells, SAM
- * missiles, and MIRV warheads. All unit types are rotationally symmetric
- * — no rotation needed. Sprites are tiny grayscale PNGs colorized on the
- * GPU using the standard 3-band gray replacement (180/130/70). MIRV
- * Warhead uses a programmatic 3×3 white square (colorized to border
- * color); Shell is a single white pixel.
+ * Renders all mobile (non-structure) units: ships, trains, tanks, planes,
+ * nukes, shells, SAM missiles, bombs and MIRV warheads. Sprites point up in
+ * the atlas and are turned to the unit's heading; positions are eased between
+ * ticks (both from UnitMotion).
  *
- * Two instanced draw calls per frame — ground units and missiles are
- * split into separate buffers for correct layer ordering:
- *   Ground/sea (boats, trains) → rendered below structures
- *   Missiles (nukes, shells, SAM, MIRV warheads) → rendered above structures
+ * The atlas is drawn by scripts/sprites/generate_unit_atlas.py. Its channels
+ * are shade, territory-color share and border-color share rather than colors;
+ * see there.
  *
- * Atlas layout (12 columns × 13px cells, pre-built by generate-sprite-atlases.mjs):
- *   Col 0: Transport (5×5)
- *   Col 1: Trade Ship (5×5)
- *   Col 2: Warship (11×11)
- *   Col 3: Atom Bomb (7×7)
- *   Col 4: Hydrogen Bomb (9×9)
- *   Col 5: MIRV (13×13, grayscale colorized)
- *   Col 6: SAM Missile (3×3)
- *   Col 7: Shell (1×1 white pixel)
- *   Col 8: MIRV Warhead (3×3 white square)
- *   Col 9: Train Engine (5×5)
- *   Col 10: Train Carriage (5×5)
- *   Col 11: Train Carriage Loaded (5×5)
+ * Two instanced draw calls per frame — split into separate buffers for
+ * correct layer ordering:
+ *   Ground/sea (boats, trains, tanks) → rendered below structures
+ *   Air (planes, nukes, shells, SAM, MIRV warheads) → rendered above structures
+ *
+ * Besides its sprite a unit may emit more instances: a ship its wake, a plane
+ * its shadow and contrails, a tank its turret.
  *
  * Data flow:
  *   FrameSnapshot.units → filter by typeToAtlasIdx → instance VBO → GPU
- *   Shells emit 2 instances (pos + lastPos) to match live game's 2-pixel trail.
  */
 
 import type { Config } from "@openfront/engine-lib/configuration/Config";
 import { assetUrl } from "@openfront/shared/AssetUrls";
+import { isParkedPlane, UnitMotion } from "../../frame/UnitMotion";
 import type { RendererConfig, UnitState } from "../../types";
 import {
-  SMOOTHED_NUKE_TYPES,
+  PLANE_TYPES,
   TrainType,
   UT_ATOM_BOMB,
+  UT_BOMB,
+  UT_BOMBER,
+  UT_FIGHTER,
   UT_HYDROGEN_BOMB,
   UT_MIRV,
   UT_MIRV_WARHEAD,
   UT_SAM_MISSILE,
   UT_SHELL,
+  UT_TANK,
   UT_TRADE_SHIP,
   UT_TRAIN,
   UT_TRANSPORT,
@@ -85,6 +80,13 @@ const UNIT_ORDER = [
   "TrainEngine",
   "TrainCarriage",
   "TrainCarriageLoaded",
+  UT_TANK,
+  "TankTurret",
+  UT_FIGHTER,
+  UT_BOMBER,
+  UT_BOMB,
+  "Wake",
+  "Contrail",
 ] as const;
 
 const ATLAS_COLS = UNIT_ORDER.length;
@@ -98,6 +100,22 @@ const WARSHIP_COL = UNIT_ORDER.indexOf(UT_WARSHIP);
 /** First atlas column of the train sprites (engine, carriage, loaded
  *  carriage are contiguous) — gates the train cosmetic effect. */
 const TRAIN_FIRST_COL = UNIT_ORDER.indexOf("TrainEngine");
+const TRAIN_LAST_COL = UNIT_ORDER.indexOf("TrainCarriageLoaded");
+
+/** Tank, turret, fighter and bomber are contiguous; with the warship they are
+ *  what a player commands, and stay big enough to find when zoomed out. */
+const TANK_COL = UNIT_ORDER.indexOf(UT_TANK);
+const TURRET_COL = UNIT_ORDER.indexOf("TankTurret");
+const BOMBER_COL = UNIT_ORDER.indexOf(UT_BOMBER);
+/** First column of the marks units leave; hidden in alt view. */
+const WAKE_COL = UNIT_ORDER.indexOf("Wake");
+const CONTRAIL_COL = UNIT_ORDER.indexOf("Contrail");
+
+/** Where a plane's shadow falls, in tiles. */
+const SHADOW_OFFSET = { x: 2.4, y: 3.4 };
+
+/** Share of the way a turret turns to its target in a tick. */
+const TURRET_TURN = 0.45;
 
 // ---------------------------------------------------------------------------
 // Instance data layout
@@ -106,10 +124,10 @@ const TRAIN_FIRST_COL = UNIT_ORDER.indexOf("TrainEngine");
 /**
  * Per-instance data (16 bytes):
  *   float x, y, ownerID   — 12 bytes (3 floats)
- *   uint8 atlasIdx         —  1 byte  (atlas column 0–11)
- *   uint8 flags            —  1 byte  (0 = normal, 1 = flicker, 2 = angry, 3 = trade-friendly, 4 = retreating, 5 = flicker-untargetable)
+ *   uint8 atlasIdx         —  1 byte  (atlas column)
+ *   uint8 flags            —  1 byte  (FLAG_* below)
  *   uint8 flickerHash      —  1 byte  (per-instance flicker phase offset)
- *   1 byte padding         — aligns to 4-byte boundary
+ *   uint8 heading          —  1 byte  (256ths of a turn, clockwise from up)
  */
 const FLOATS_PER_INSTANCE = 4;
 const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
@@ -122,6 +140,7 @@ const FLAG_TRADE_FRIENDLY = 3;
 const FLAG_RETREATING = 4;
 const FLAG_FLICKER_UNTARGETABLE = 5;
 const FLAG_TRADE_SELF = 6;
+const FLAG_SHADOW = 7;
 
 /** Atlas column indices for train sub-types (resolved from trainType + loaded) */
 const TRAIN_ENGINE_COL = UNIT_ORDER.indexOf("TrainEngine");
@@ -138,9 +157,12 @@ const FLICKER_TYPES: ReadonlySet<string> = new Set([
   UT_SHELL,
 ]);
 
-/** Missile/projectile types — rendered on top of structures in the layer order.
- *  Ground/sea units (boats, trains) render below structures. */
+/** What flies — rendered on top of structures in the layer order.
+ *  Ground/sea units (boats, trains, tanks) render below structures. */
 const MISSILE_TYPES: ReadonlySet<string> = new Set([
+  UT_FIGHTER,
+  UT_BOMBER,
+  UT_BOMB,
   UT_ATOM_BOMB,
   UT_HYDROGEN_BOMB,
   UT_MIRV,
@@ -149,10 +171,12 @@ const MISSILE_TYPES: ReadonlySet<string> = new Set([
   UT_MIRV_WARHEAD,
 ]);
 
-/** Values per smoothing segment in the flat `smoothSegs` array:
- *  (instanceIdx, lastX, lastY, x, y). The push site and the read loop must
- *  agree on this width — it's the record size, not a tunable. */
-const SMOOTH_SEG_STRIDE = 5;
+/** Ships leave a wake while under way. */
+const WAKE_TYPES: ReadonlySet<string> = new Set([
+  UT_TRANSPORT,
+  UT_TRADE_SHIP,
+  UT_WARSHIP,
+]);
 
 /** Per-instance flicker phase offset, hashed from the tick position. Computed
  *  CPU-side (not from the shader's instance position) so per-frame position
@@ -161,6 +185,11 @@ const SMOOTH_SEG_STRIDE = 5;
 export function flickerHashByte(x: number, y: number): number {
   const f = x * 0.1731 + y * 0.3179;
   return ((f - Math.floor(f)) * 255) | 0;
+}
+
+/** A heading in radians as 256ths of a turn. */
+export function headingByte(heading: number): number {
+  return Math.round((heading / (2 * Math.PI)) * 256) & 255;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,9 +215,9 @@ function createUnitVao(
   gl.vertexAttribPointer(1, 3, gl.FLOAT, false, BYTES_PER_INSTANCE, 0);
   gl.vertexAttribDivisor(1, 1);
 
-  // Attribute 2: per-instance (atlasIdx, flags, flickerHash) — 3 uint8s at offset 12, converted to float
+  // Attribute 2: per-instance (atlasIdx, flags, flickerHash, heading) — 4 uint8s at offset 12, converted to float
   gl.enableVertexAttribArray(2);
-  gl.vertexAttribPointer(2, 3, gl.UNSIGNED_BYTE, false, BYTES_PER_INSTANCE, 12);
+  gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, false, BYTES_PER_INSTANCE, 12);
   gl.vertexAttribDivisor(2, 1);
 
   gl.bindVertexArray(null);
@@ -218,6 +247,7 @@ export class UnitPass {
   private uHBombGlowStrength: WebGLUniformLocation;
   private uHBombGlowInner: WebGLUniformLocation;
   private uUntargetableAlpha: WebGLUniformLocation;
+  private uCommandScale: WebGLUniformLocation;
 
   private affiliationTex: WebGLTexture | null = null;
   private altView = false;
@@ -227,18 +257,20 @@ export class UnitPass {
   private groundBuf: DynamicInstanceBuffer;
   private groundCount = 0;
 
-  // Missiles/projectiles (nukes, shells, SAM) — render above structures
+  // Planes and missiles (nukes, shells, SAM) — render above structures
   private missileVao: WebGLVertexArrayObject;
   private missileBuf: DynamicInstanceBuffer;
   private missileCount = 0;
 
-  // Per-frame nuke smoothing: flat SMOOTH_SEG_STRIDE-wide tuples
-  // (instanceIdx, lastX, lastY, x, y) recorded each tick, lerped into the
-  // missile buffer in drawMissiles.
-  private smoothSegs: number[] = [];
-  private lastUnitsUpdateMs = 0;
-  /** Simulation tick duration in ms (Config.msPerTick). */
-  private tickIntervalMs: number;
+  // The unit each instance is drawn for, by instance index, and how far from
+  // it: positions are eased into the buffers every frame.
+  private groundUnits: UnitState[] = [];
+  private missileUnits: UnitState[] = [];
+  private groundOffsets: number[] = [];
+  private missileOffsets: number[] = [];
+  /** Where each tank's turret points, in radians. */
+  private readonly turrets = new Map<number, number>();
+  private lastTurretTick = -1;
 
   private quadBuf: WebGLBuffer;
   private paletteTex: WebGLTexture;
@@ -247,13 +279,11 @@ export class UnitPass {
 
   /** Render frame counter received from renderer — drives uTick shader uniform and flicker effects */
   private frameTick = 0;
-  /** Last game engine tick received for smoothing calculation resets */
-  private lastGameTick = -1;
   /** Wall-clock start, for uTime (seconds) — matches StructurePass so the
    *  warship/train effects animate at the same pace as the structures effect. */
   private startTime = performance.now();
 
-  /** unitType string → atlas column (0-11) */
+  /** unitType string → atlas column */
   private typeToAtlasCol = new Map<string, number>();
   private mapW: number;
 
@@ -269,13 +299,17 @@ export class UnitPass {
     effectTex: WebGLTexture,
     settings: RenderSettings,
     config: Config,
+    /** Shared with whatever else is drawn on units; its own by default. */
+    private readonly motion: UnitMotion = new UnitMotion(
+      header.mapWidth,
+      config.msPerTick(),
+    ),
   ) {
     this.gl = gl;
     this.settings = settings;
     this.mapW = header.mapWidth;
     this.paletteTex = paletteTex;
     this.effectTex = effectTex;
-    this.tickIntervalMs = config.msPerTick();
 
     // Build unitType string → atlas column mapping
     for (let i = 0; i < header.unitTypes.length; i++) {
@@ -290,13 +324,20 @@ export class UnitPass {
     // Compile shaders
     this.program = createProgram(
       gl,
-      shaderSrc(unitVertSrc, { ATLAS_COLS, HYDROGEN_BOMB_COL }),
+      shaderSrc(unitVertSrc, {
+        HYDROGEN_BOMB_COL,
+        WARSHIP_COL,
+        TANK_COL,
+        BOMBER_COL,
+      }),
       shaderSrc(unitFragSrc, {
         PALETTE_SIZE: getPaletteSize(),
         ATLAS_COLS,
         WARSHIP_COL,
         WARSHIP_EFFECT_ROW_BASE: WARSHIP_EFFECT_BLOCK * MAX_TRAIL_COLORS,
         TRAIN_FIRST_COL,
+        TRAIN_LAST_COL,
+        WAKE_COL,
         TRAIN_EFFECT_ROW_BASE: TRAIN_EFFECT_BLOCK * MAX_TRAIL_COLORS,
       }),
       "UnitPass",
@@ -331,6 +372,7 @@ export class UnitPass {
       this.program,
       "uUntargetableAlpha",
     )!;
+    this.uCommandScale = gl.getUniformLocation(this.program, "uCommandScale")!;
 
     // Texture unit bindings
     gl.useProgram(this.program);
@@ -400,46 +442,45 @@ export class UnitPass {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    // The deepest levels would blend neighboring cells together.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 4);
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MIN_FILTER,
+      gl.LINEAR_MIPMAP_LINEAR,
+    );
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
 
-  private emitGround(
-    x: number,
-    y: number,
-    ownerID: number,
+  /**
+   * Adds an instance to the ground or the air buffer. Its position is filled
+   * in by placeInstances: the unit's, eased, plus the offset.
+   */
+  private emit(
+    air: boolean,
+    unit: UnitState,
     atlasIdx: number,
     flags: number,
+    heading: number,
+    offsetX = 0,
+    offsetY = 0,
   ): void {
-    this.groundBuf.ensureCapacity(this.groundCount + 1);
-    const off = this.groundCount * FLOATS_PER_INSTANCE;
-    this.groundBuf.float32[off + 0] = x;
-    this.groundBuf.float32[off + 1] = y;
-    this.groundBuf.float32[off + 2] = ownerID;
-    const byteOff = this.groundCount * BYTES_PER_INSTANCE;
-    this.groundBuf.uint8[byteOff + 12] = atlasIdx;
-    this.groundBuf.uint8[byteOff + 13] = flags;
-    this.groundBuf.uint8[byteOff + 14] = flickerHashByte(x, y);
-    this.groundCount++;
-  }
+    const buf = air ? this.missileBuf : this.groundBuf;
+    const index = air ? this.missileCount++ : this.groundCount++;
+    (air ? this.missileUnits : this.groundUnits)[index] = unit;
+    const offsets = air ? this.missileOffsets : this.groundOffsets;
+    offsets[index * 2] = offsetX;
+    offsets[index * 2 + 1] = offsetY;
 
-  private emitMissile(
-    x: number,
-    y: number,
-    ownerID: number,
-    atlasIdx: number,
-    flags: number,
-  ): void {
-    this.missileBuf.ensureCapacity(this.missileCount + 1);
-    const off = this.missileCount * FLOATS_PER_INSTANCE;
-    this.missileBuf.float32[off + 0] = x;
-    this.missileBuf.float32[off + 1] = y;
-    this.missileBuf.float32[off + 2] = ownerID;
-    const byteOff = this.missileCount * BYTES_PER_INSTANCE;
-    this.missileBuf.uint8[byteOff + 12] = atlasIdx;
-    this.missileBuf.uint8[byteOff + 13] = flags;
-    this.missileBuf.uint8[byteOff + 14] = flickerHashByte(x, y);
-    this.missileCount++;
+    buf.ensureCapacity(index + 1);
+    buf.float32[index * FLOATS_PER_INSTANCE + 2] = unit.ownerID;
+    const byteOff = index * BYTES_PER_INSTANCE;
+    const x = unit.pos % this.mapW;
+    buf.uint8[byteOff + 12] = atlasIdx;
+    buf.uint8[byteOff + 13] = flags;
+    buf.uint8[byteOff + 14] = flickerHashByte(x, (unit.pos - x) / this.mapW);
+    buf.uint8[byteOff + 15] = headingByte(heading);
   }
 
   setFrameTick(frameTick: number): void {
@@ -447,13 +488,10 @@ export class UnitPass {
   }
 
   updateUnits(units: Map<number, UnitState>, gameTick: number): void {
-    if (gameTick !== this.lastGameTick) {
-      this.lastGameTick = gameTick;
-      this.lastUnitsUpdateMs = performance.now();
-    }
+    this.motion.update(units, gameTick);
+    this.turnTurrets(units, gameTick);
     this.groundCount = 0;
     this.missileCount = 0;
-    this.smoothSegs.length = 0;
 
     for (const unit of units.values()) {
       if (!unit.isActive || unit.waitTicks > 0) continue;
@@ -519,53 +557,63 @@ export class UnitPass {
         // Untargetable nukes render dimmed so players can tell SAMs can't hit them
         flags = unit.targetable ? FLAG_FLICKER : FLAG_FLICKER_UNTARGETABLE;
       }
-      const isMissile = MISSILE_TYPES.has(unit.unitType);
+      const air = MISSILE_TYPES.has(unit.unitType);
+      const heading = this.motion.heading(unit.id);
+      const isPlane = PLANE_TYPES.has(unit.unitType);
 
-      const x = unit.pos % this.mapW;
-      const y = (unit.pos - x) / this.mapW;
+      if (isPlane && !isParkedPlane(unit)) {
+        this.emit(
+          true,
+          unit,
+          atlasIdx,
+          FLAG_SHADOW,
+          heading,
+          SHADOW_OFFSET.x,
+          SHADOW_OFFSET.y,
+        );
+        this.emit(true, unit, CONTRAIL_COL, FLAG_NORMAL, heading);
+      } else if (
+        WAKE_TYPES.has(unit.unitType) &&
+        this.motion.isMoving(unit.id)
+      ) {
+        this.emit(air, unit, WAKE_COL, FLAG_NORMAL, heading);
+      }
 
-      if (isMissile) {
-        if (
-          SMOOTHED_NUKE_TYPES.has(unit.unitType) &&
-          unit.lastPos !== unit.pos
-        ) {
-          const lx = unit.lastPos % this.mapW;
-          const ly = (unit.lastPos - lx) / this.mapW;
-          this.smoothSegs.push(this.missileCount, lx, ly, x, y);
-        }
-        this.emitMissile(x, y, unit.ownerID, atlasIdx, flags);
+      this.emit(air, unit, atlasIdx, flags, heading);
 
-        // Shells emit a second instance at lastPos (2-pixel trail effect)
-        if (unit.unitType === UT_SHELL && unit.lastPos !== unit.pos) {
-          const lx = unit.lastPos % this.mapW;
-          const ly = (unit.lastPos - lx) / this.mapW;
-          this.emitMissile(lx, ly, unit.ownerID, atlasIdx, flags);
-        }
-      } else {
-        this.emitGround(x, y, unit.ownerID, atlasIdx, flags);
+      if (unit.unitType === UT_TANK) {
+        const aim = this.turrets.get(unit.id) ?? heading;
+        this.emit(air, unit, TURRET_COL, flags, aim);
       }
     }
+  }
 
-    const gl = this.gl;
-    if (this.groundCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.groundBuf.buffer);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.groundBuf.float32,
-        0,
-        this.groundCount * FLOATS_PER_INSTANCE,
-      );
+  /** Turns turrets toward what their tanks shoot at, or back to the front. */
+  private turnTurrets(units: Map<number, UnitState>, gameTick: number): void {
+    if (gameTick === this.lastTurretTick) return;
+    this.lastTurretTick = gameTick;
+    for (const id of this.turrets.keys()) {
+      if (!units.has(id)) this.turrets.delete(id);
     }
-    if (this.missileCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.missileBuf.buffer);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.missileBuf.float32,
-        0,
-        this.missileCount * FLOATS_PER_INSTANCE,
-      );
+    for (const unit of units.values()) {
+      if (unit.unitType !== UT_TANK) continue;
+      const heading = this.motion.heading(unit.id);
+      const target =
+        unit.targetUnitId === null
+          ? undefined
+          : (units.get(unit.targetUnitId) ??
+            this.structures.get(unit.targetUnitId));
+      let goal = heading;
+      if (target !== undefined && target.isActive) {
+        const x = unit.pos % this.mapW;
+        const tx = target.pos % this.mapW;
+        const dy = (target.pos - tx - (unit.pos - x)) / this.mapW;
+        if (tx !== x || dy !== 0) goal = Math.atan2(tx - x, -dy);
+      }
+      const aim = this.turrets.get(unit.id) ?? heading;
+      let turn = goal - aim;
+      turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI;
+      this.turrets.set(unit.id, aim + turn * TURRET_TURN);
     }
   }
 
@@ -611,6 +659,13 @@ export class UnitPass {
     gl.uniform1f(this.uHBombGlowStrength, us.hBombGlowStrength);
     gl.uniform1f(this.uHBombGlowInner, us.hBombGlowInner);
     gl.uniform1f(this.uUntargetableAlpha, us.untargetableAlpha);
+    // Pixels per tile, from the camera: units a player commands never get
+    // smaller on screen than commandMinPx.
+    const zoom = (cameraMatrix[0] * gl.drawingBufferWidth) / 2;
+    gl.uniform1f(
+      this.uCommandScale,
+      Math.max(1, us.commandMinPx / (us.unitSize * Math.max(zoom, 0.01))),
+    );
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.paletteTex);
@@ -627,49 +682,53 @@ export class UnitPass {
     gl.bindTexture(gl.TEXTURE_2D, this.effectTex);
   }
 
-  /** Draw ground/sea units (boats, trains). Render below structures. */
+  /** Draw ground/sea units (boats, trains, tanks). Render below structures. */
   drawGround(cameraMatrix: Float32Array): void {
     if (this.groundCount === 0) return;
+    this.placeInstances(
+      this.groundBuf,
+      this.groundUnits,
+      this.groundOffsets,
+      this.groundCount,
+    );
     this.bindProgram(cameraMatrix);
     const gl = this.gl;
     gl.bindVertexArray(this.groundVao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.groundCount);
   }
 
-  /** Draw missiles/projectiles (nukes, shells, SAM, MIRV warheads). Render above structures. */
+  /** Draw planes and missiles (nukes, shells, SAM, MIRV warheads). Render above structures. */
   drawMissiles(cameraMatrix: Float32Array): void {
     if (this.missileCount === 0) return;
-    this.applyMissileSmoothing();
+    this.placeInstances(
+      this.missileBuf,
+      this.missileUnits,
+      this.missileOffsets,
+      this.missileCount,
+    );
     this.bindProgram(cameraMatrix);
     const gl = this.gl;
     gl.bindVertexArray(this.missileVao);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.missileCount);
   }
 
-  /** Lerp smoothed nukes lastPos→pos by wall-clock progress through the
-   *  current tick and re-upload the (small) missile instance buffer. */
-  private applyMissileSmoothing(): void {
-    const segs = this.smoothSegs;
-    if (segs.length === 0) return;
-    const alpha = Math.min(
-      1,
-      (performance.now() - this.lastUnitsUpdateMs) / this.tickIntervalMs,
-    );
-    const f32 = this.missileBuf.float32;
-    for (let i = 0; i < segs.length; i += SMOOTH_SEG_STRIDE) {
-      const off = segs[i] * FLOATS_PER_INSTANCE;
-      f32[off + 0] = segs[i + 1] + (segs[i + 3] - segs[i + 1]) * alpha;
-      f32[off + 1] = segs[i + 2] + (segs[i + 4] - segs[i + 2]) * alpha;
+  /** Writes this frame's positions into a buffer and uploads it. */
+  private placeInstances(
+    buf: DynamicInstanceBuffer,
+    units: readonly UnitState[],
+    offsets: readonly number[],
+    count: number,
+  ): void {
+    const progress = this.motion.progress();
+    const f32 = buf.float32;
+    for (let i = 0; i < count; i++) {
+      const off = i * FLOATS_PER_INSTANCE;
+      f32[off] = this.motion.x(units[i], progress) + offsets[i * 2];
+      f32[off + 1] = this.motion.y(units[i], progress) + offsets[i * 2 + 1];
     }
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.missileBuf.buffer);
-    gl.bufferSubData(
-      gl.ARRAY_BUFFER,
-      0,
-      f32,
-      0,
-      this.missileCount * FLOATS_PER_INSTANCE,
-    );
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32, 0, count * FLOATS_PER_INSTANCE);
   }
 
   dispose(): void {

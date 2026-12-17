@@ -13,6 +13,7 @@ import type { MapLayer } from "@openfront/engine-api/game/MapFiles";
 import type { Config } from "@openfront/engine-lib/configuration/Config";
 import { translateText } from "../../Utils";
 import type { SpiralRibbon } from "../frame/SpiralTrails";
+import { UnitMotion } from "../frame/UnitMotion";
 import type {
   AttackRingInput,
   BonusEvent,
@@ -143,6 +144,8 @@ export class GPURenderer {
   private structurePass: StructurePass;
   private structureLevelPass: StructureLevelPass;
   private unitPass: UnitPass;
+  /** Eased unit positions, shared by everything drawn on a unit. */
+  private readonly unitMotion: UnitMotion;
   private namePass: NamePass;
   private fxPass: FxPass;
   private rangeCirclePass: RangeCirclePass;
@@ -588,6 +591,7 @@ export class GPURenderer {
       this.settings,
     );
     this.structureLevelPass = new StructureLevelPass(gl, header, this.settings);
+    this.unitMotion = new UnitMotion(mapW, config.msPerTick());
     this.unitPass = new UnitPass(
       gl,
       header,
@@ -595,6 +599,7 @@ export class GPURenderer {
       this.effectTex,
       this.settings,
       config,
+      this.unitMotion,
     );
     this.namePass = new NamePass(
       gl,
@@ -604,7 +609,13 @@ export class GPURenderer {
       config,
     );
     this.fxPass = new FxPass(gl, header, this.settings, config);
-    this.barPass = new BarPass(gl, header, this.settings, config);
+    this.barPass = new BarPass(
+      gl,
+      header,
+      this.settings,
+      config,
+      this.unitMotion,
+    );
     this.worldTextPass = new WorldTextPass(gl, this.settings, config);
     this.worldTextPass.setMapWidth(this.mapW);
     this.selectionBoxPass = new SelectionBoxPass(gl);
@@ -1206,6 +1217,7 @@ export class GPURenderer {
 
     // Build the entries for this frame and prune dead unit IDs in place.
     const entries = this.selectionBoxEntries;
+    const progress = this.unitMotion.progress();
     entries.length = 0;
     let writeIdx = 0;
     for (let i = 0; i < this.selectedUnitIds.length; i++) {
@@ -1214,8 +1226,8 @@ export class GPURenderer {
       if (!unit || !unit.isActive) continue; // dead — drop
       this.selectedUnitIds[writeIdx++] = id;
 
-      const centerX = unit.pos % this.mapW;
-      const centerY = Math.floor(unit.pos / this.mapW);
+      const centerX = this.unitMotion.x(unit, progress);
+      const centerY = this.unitMotion.y(unit, progress);
       // Lighten the owner's territory color by ~20% (mix toward white).
       const off = unit.ownerID * 4;
       const r = Math.min(
@@ -1353,7 +1365,7 @@ export class GPURenderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.BLEND);
     if (pe.terrain) {
-      this.terrainPass.draw(cam);
+      this.terrainPass.draw(cam, this.settings.terrain.detail);
     }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1363,7 +1375,12 @@ export class GPURenderer {
       if (this.altView && layerPass.placement === 0) continue;
       layerPass.draw(cam);
     }
-    if (pe.territory) this.territoryPass.draw(cam);
+    if (pe.territory) {
+      this.territoryPass.draw(
+        cam,
+        this.settings.terrain.detail ? this.terrainPass.relief() : null,
+      );
+    }
   }
 
   private renderOverlays(cam: Float32Array, zoom: number): void {

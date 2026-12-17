@@ -36,6 +36,17 @@ import { AllUnitParams, EngineUnitInfo, Player, Unit } from "./Game";
 import { GameImpl } from "./GameImpl";
 import { PlayerImpl } from "./PlayerImpl";
 
+const DESTROYED_UNIT_TRANSLATION_KEYS: Partial<Record<UnitType, string>> = {
+  [UnitType.TransportShip]: "unit_type.boat",
+  [UnitType.Warship]: "unit_type.warship",
+  [UnitType.Tank]: "unit_type.tank",
+  [UnitType.Fighter]: "unit_type.fighter",
+  [UnitType.Bomber]: "unit_type.bomber",
+};
+
+/** Health defense posts got when tanks and bombs could first wear them down. */
+const DEFENSE_POST_HEALTH_V2 = 1000n;
+
 export class UnitImpl implements Unit {
   private _active = true;
   private _targetTile: TileRef | undefined;
@@ -124,6 +135,10 @@ export class UnitImpl implements Unit {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
+      case UnitType.Tank:
+      case UnitType.Fighter:
+      case UnitType.Bomber:
         this.mg.stats().unitBuild(_owner, this._type);
     }
   }
@@ -258,6 +273,10 @@ export class UnitImpl implements Unit {
       case UnitType.SAMLauncher:
       case UnitType.City:
       case UnitType.Factory:
+      case UnitType.Airfield:
+      case UnitType.Tank:
+      case UnitType.Fighter:
+      case UnitType.Bomber:
         this.mg.stats().unitCapture(newOwner, this._type);
         this.mg.stats().unitLose(this._owner, this._type);
         break;
@@ -391,6 +410,10 @@ export class UnitImpl implements Unit {
         case UnitType.SAMLauncher:
         case UnitType.Warship:
         case UnitType.Factory:
+        case UnitType.Airfield:
+        case UnitType.Tank:
+        case UnitType.Fighter:
+        case UnitType.Bomber:
           this.mg.stats().unitDestroy(destroyer, this._type);
           this.mg.stats().unitLose(this.owner(), this._type);
           break;
@@ -399,12 +422,11 @@ export class UnitImpl implements Unit {
   }
 
   private displayMessageOnDeleted(): void {
-    // Only warships and transport ships are worth notifying about; everything
-    // else is either visible on the map or too low-stakes to surface.
-    if (
-      this._type !== UnitType.Warship &&
-      this._type !== UnitType.TransportShip
-    ) {
+    // Only units a player commands and transport ships are worth notifying
+    // about; everything else is either visible on the map or too low-stakes
+    // to surface.
+    const unitKey = DESTROYED_UNIT_TRANSLATION_KEYS[this._type];
+    if (unitKey === undefined) {
       return;
     }
 
@@ -413,12 +435,7 @@ export class UnitImpl implements Unit {
       MessageType.UNIT_DESTROYED,
       this.owner().id(),
       undefined,
-      {
-        unit:
-          this._type === UnitType.TransportShip
-            ? "unit_type.boat"
-            : "unit_type.warship",
-      },
+      { unit: unitKey },
       this.id(),
     );
   }
@@ -925,7 +942,16 @@ export class UnitImpl implements Unit {
 
 export const UnitSnapshot = snapshotType({
   name: "Unit",
-  version: 1,
+  version: 2,
+  migrations: {
+    // Defense posts had no health (stored as 1) before version 2.
+    1: (d) => {
+      const unit = d as { type: UnitType; health: bigint };
+      return unit.type === UnitType.DefensePost && unit.health > 0n
+        ? { ...unit, health: DEFENSE_POST_HEALTH_V2 }
+        : unit;
+    },
+  },
   schema: z.object({
     id: zInt(),
     type: UnitTypeSchema,

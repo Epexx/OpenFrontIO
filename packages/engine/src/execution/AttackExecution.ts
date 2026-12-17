@@ -38,6 +38,40 @@ const malusForRetreat = 25;
 /** A player under this many tiles falls whole to the first tile an attack takes from it */
 export const INSTANT_CONQUEST_TILES = 100;
 
+/** Ends a player down to its last tiles: the conqueror and neighbors get them. */
+export function conquerRemains(mg: Game, conqueror: Player, target: Player) {
+  mg.conquerPlayer(conqueror, target);
+
+  const MAX_PASSES = 100;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    let progressed = false;
+    for (const tile of target.tiles()) {
+      let borders = false;
+      mg.forEachNeighbor(tile, (t) => {
+        if (!borders && mg.owner(t) === conqueror) {
+          borders = true;
+        }
+      });
+      if (borders) {
+        conqueror.conquer(tile);
+        progressed = true;
+      } else {
+        let captured = false;
+        mg.forEachNeighbor(tile, (neighbor) => {
+          if (captured) return;
+          const no = mg.owner(neighbor);
+          if (no.isPlayer() && no !== target && !no.isFriendly(target)) {
+            mg.player(no.id()).conquer(tile);
+            captured = true;
+          }
+        });
+        if (captured) progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+}
+
 export class AttackExecution implements Execution {
   private active: boolean = true;
   private toConquer = new FlatBinaryHeap();
@@ -476,38 +510,7 @@ export class AttackExecution implements Execution {
     ) {
       return;
     }
-    const target: Player = this.target;
-
-    this.mg.conquerPlayer(this._owner, target);
-
-    const MAX_PASSES = 100;
-    for (let pass = 0; pass < MAX_PASSES; pass++) {
-      let progressed = false;
-      for (const tile of target.tiles()) {
-        let borders = false;
-        this.mg.forEachNeighbor(tile, (t) => {
-          if (!borders && this.mg.owner(t) === this._owner) {
-            borders = true;
-          }
-        });
-        if (borders) {
-          this._owner.conquer(tile);
-          progressed = true;
-        } else {
-          let captured = false;
-          this.mg.forEachNeighbor(tile, (neighbor) => {
-            if (captured) return;
-            const no = this.mg.owner(neighbor);
-            if (no.isPlayer() && no !== target && !no.isFriendly(target)) {
-              this.mg.player(no.id()).conquer(tile);
-              captured = true;
-            }
-          });
-          if (captured) progressed = true;
-        }
-      }
-      if (!progressed) break;
-    }
+    conquerRemains(this.mg, this._owner, this.target);
   }
 
   owner(): Player {

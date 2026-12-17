@@ -214,8 +214,23 @@ export class Config {
       case UnitType.Warship:
         info = { maxHealth: 1000 };
         break;
+      case UnitType.Tank:
+        info = { maxHealth: 800 };
+        break;
+      case UnitType.Fighter:
+        info = { maxHealth: 500 };
+        break;
+      case UnitType.Bomber:
+        info = { maxHealth: 700 };
+        break;
       case UnitType.Shell:
         info = { damage: 250 };
+        break;
+      case UnitType.Airfield:
+        info = {
+          constructionDuration: this.instantBuild() ? 0 : 5 * 10,
+          upgradable: true,
+        };
         break;
       case UnitType.Port:
         info = {
@@ -230,7 +245,11 @@ export class Config {
         };
         break;
       case UnitType.DefensePost:
-        info = { constructionDuration: this.instantBuild() ? 0 : 5 * 10 };
+        info = {
+          // Only tank shells and bombs wear a post down; nukes still delete it.
+          maxHealth: 1000,
+          constructionDuration: this.instantBuild() ? 0 : 5 * 10,
+        };
         break;
       case UnitType.SAMLauncher:
         info = {
@@ -255,6 +274,7 @@ export class Config {
       case UnitType.MIRVWarhead:
       case UnitType.TradeShip:
       case UnitType.Train:
+      case UnitType.Bomb:
         info = {};
         break;
       default:
@@ -461,6 +481,11 @@ export class Config {
 
   structureMinDist(): number {
     return 15;
+  }
+
+  /** Planes each airfield level can base. */
+  planesPerAirfieldLevel(): number {
+    return 3;
   }
 
   /** Max-health boost per veterancy level, as an integer percent of base max

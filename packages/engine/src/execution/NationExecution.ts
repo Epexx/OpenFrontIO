@@ -34,6 +34,7 @@ import type {
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
 import { NationAllianceBehavior } from "./nation/NationAllianceBehavior";
+import { NationArmyBehavior } from "./nation/NationArmyBehavior";
 import { NationAttackBehavior } from "./nation/NationAttackBehavior";
 import { NationEmojiBehavior } from "./nation/NationEmojiBehavior";
 import { NationMIRVBehavior } from "./nation/NationMIRVBehavior";
@@ -56,6 +57,7 @@ export class NationExecution implements Execution {
   private warshipBehavior!: NationWarshipBehavior;
   private nukeBehavior!: NationNukeBehavior;
   private structureBehavior!: NationStructureBehavior;
+  private armyBehavior!: NationArmyBehavior;
   private mg: Game;
   private player: Player | null = null;
 
@@ -268,6 +270,7 @@ export class NationExecution implements Execution {
     this.handleEmbargoesToHostileNations();
     this.attackBehavior.maybeAttack();
     this.warshipBehavior.counterWarshipInfestation();
+    this.armyBehavior.act();
     this.nukeBehavior.maybeSendNuke();
   }
 
@@ -320,6 +323,12 @@ export class NationExecution implements Execution {
       this.player,
       this.attackBehavior,
       this.emojiBehavior,
+      this.structureBehavior,
+    );
+    this.armyBehavior = new NationArmyBehavior(
+      new PseudoRandom(simpleHash(this.gameID) + this.player.smallID()),
+      this.mg,
+      this.player,
       this.structureBehavior,
     );
     this.behaviorsInitialized = true;
@@ -463,6 +472,7 @@ export class NationExecution implements Execution {
             attack: this.attackBehavior.snapshot(w),
             nuke: this.nukeBehavior.snapshot(w),
             structure: this.structureBehavior.snapshot(w),
+            army: this.armyBehavior.snapshot(w),
           }
         : null,
     });
@@ -520,6 +530,19 @@ export class NationExecution implements Execution {
     );
     nuke.restoreSnapshot(b.nuke, r, random, player, attack, emoji, structure);
     structure.restoreSnapshot(b.structure, r, random, player);
+    if (b.army === null) {
+      // Saved before nations had an army: they start with a fresh one.
+      this.armyBehavior = new NationArmyBehavior(
+        new PseudoRandom(simpleHash(s.gameID) + s.player!),
+        r.game,
+        player,
+        structure,
+      );
+    } else {
+      const army = shell(NationArmyBehavior);
+      army.restoreSnapshot(b.army, r, player, structure);
+      this.armyBehavior = army;
+    }
     this.emojiBehavior = emoji;
     this.mirvBehavior = mirv;
     this.allianceBehavior = alliance;
@@ -556,6 +579,7 @@ const NationStateSchema = z.object({
       attack: VersionedSchema,
       nuke: VersionedSchema,
       structure: VersionedSchema,
+      army: VersionedSchema.nullable(),
     })
     .nullable(),
 });
@@ -563,7 +587,15 @@ type NationState = z.infer<typeof NationStateSchema>;
 
 export const NationExecutionSnapshot = execSnapshotType({
   name: "Nation",
-  version: 1,
+  version: 2,
+  migrations: {
+    1: (d) => {
+      const nation = d as { behaviors: object | null };
+      return nation.behaviors === null
+        ? nation
+        : { ...nation, behaviors: { ...nation.behaviors, army: null } };
+    },
+  },
   schema: NationStateSchema,
   cls: () => NationExecution,
 });

@@ -14,8 +14,11 @@
 import type { GhostPreviewData } from "../../types";
 import {
   UT_ATOM_BOMB,
+  UT_BOMBER,
+  UT_FIGHTER,
   UT_HYDROGEN_BOMB,
   UT_MIRV,
+  UT_TANK,
   UT_WARSHIP,
 } from "../../types";
 import type { RenderSettings } from "../RenderSettings";
@@ -27,6 +30,15 @@ import vertSrc from "../shaders/crosshair/crosshair.vert.glsl?raw";
 import { assetUrl } from "@openfront/shared/AssetUrls";
 
 const statusAtlasUrl = assetUrl("atlases/status-atlas.png");
+
+/** Units sent to the clicked tile rather than built on it. */
+const CROSSHAIR_TYPES: ReadonlySet<string> = new Set([
+  UT_WARSHIP,
+  UT_MIRV,
+  UT_TANK,
+  UT_FIGHTER,
+  UT_BOMBER,
+]);
 
 /** Half-size of the crosshair quad in screen pixels. */
 const CROSSHAIR_PX = 20;
@@ -126,7 +138,7 @@ export class CrosshairPass {
 
   updateGhostPreview(data: GhostPreviewData | null): void {
     const type = data?.ghostType;
-    this.showCrosshair = type === UT_WARSHIP || type === UT_MIRV;
+    this.showCrosshair = type !== undefined && CROSSHAIR_TYPES.has(type);
     this.showBetrayalBadge =
       data !== null &&
       data.rangeWarning === "traitor" &&

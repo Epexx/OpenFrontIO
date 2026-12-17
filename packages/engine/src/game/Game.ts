@@ -121,6 +121,22 @@ export interface UnitParamsMap {
   [UnitType.SAMLauncher]: Record<string, never>;
 
   [UnitType.City]: Record<string, never>;
+
+  [UnitType.Airfield]: Record<string, never>;
+
+  [UnitType.Tank]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Fighter]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Bomber]: {
+    patrolTile: TileRef;
+  };
+
+  [UnitType.Bomb]: Record<string, never>;
 }
 
 // Type helper to get params type for a specific unit type

@@ -42,6 +42,7 @@ const float FLAG_TRADE_FRIENDLY = 3.0;
 const float FLAG_RETREATING     = 4.0;
 const float FLAG_FLICKER_UNTARGETABLE = 5.0; // nuke out of SAM range — dimmed
 const float FLAG_TRADE_SELF     = 6.0;
+const float FLAG_SHADOW         = 7.0;
 
 // Flicker hot colors: red → orange → yellow → white
 const vec3 FLICKER_COLORS[4] = vec3[4](
@@ -102,13 +103,13 @@ void main() {
 
   // The sprite lives in the central cell-space region [0,1]; for the enlarged
   // hydrogen-bomb quad, anything outside that range is glow-only margin.
-  vec4 texel = vec4(0.0);
+  // Sampled outside any branch, so the mip level is right everywhere; kept half
+  // a texel inside the cell so the filter can't reach the next one.
   bool inSprite = vCellUV.x >= 0.0 && vCellUV.x <= 1.0 &&
                   vCellUV.y >= 0.0 && vCellUV.y <= 1.0;
-  if (inSprite) {
-    vec2 atlasUV = vec2((vAtlasCol + vCellUV.x) / float(ATLAS_COLS), vCellUV.y);
-    texel = texture(uAtlas, atlasUV);
-  }
+  float cellX = clamp(vCellUV.x, 0.004, 0.996);
+  vec4 texel = texture(uAtlas, vec2((vAtlasCol + cellX) / float(ATLAS_COLS), vCellUV.y));
+  if (!inSprite) texel = vec4(0.0);
 
   // Outside the sprite: render the steady soft glow under the hydrogen bomb,
   // otherwise discard. Glow is suppressed in alt (affiliation) view.
@@ -124,9 +125,26 @@ void main() {
     discard;
   }
 
-  float gray = texel.r;
+  // What units leave behind (wakes, contrails) and shadows
+  bool shadow = abs(vFlags - FLAG_SHADOW) < 0.1;
+  bool mark = vAtlasCol > float(WAKE_COL) - 0.1;
+  if ((shadow || mark) && uAltView != 0) discard;
+  if (shadow) {
+    fragColor = vec4(0.0, 0.0, 0.0, texel.a * 0.26);
+    return;
+  }
+  if (mark) {
+    fragColor = vec4(1.0, 1.0, 1.0, texel.a * 0.7);
+    return;
+  }
 
-  // Alt-view: solid affiliation color, no gray-replacement bands
+  // Channels are stored premultiplied; see generate_unit_atlas.py.
+  vec3 data = clamp(texel.rgb / texel.a, 0.0, 1.0);
+  float shade = data.r;
+  float territoryShare = data.g;
+  float borderShare = data.b;
+
+  // Alt-view: affiliation color, shaded only enough to keep the shape
   if (uAltView != 0) {
     // Trade ships: green if self is on either end, yellow if an ally is
     vec3 ac = abs(vFlags - FLAG_TRADE_SELF) < 0.1
@@ -134,7 +152,8 @@ void main() {
       : abs(vFlags - FLAG_TRADE_FRIENDLY) < 0.1
         ? uAllyColor
         : texelFetch(uAffiliation, ivec2(int(vOwnerID), 1), 0).rgb;
-    fragColor = vec4(ac, texel.a * alphaMul);
+    fragColor = vec4(ac * mix(0.45, 1.0, smoothstep(0.1, 0.5, shade)),
+                     texel.a * alphaMul);
     return;
   }
 
@@ -157,7 +176,7 @@ void main() {
   }
 
   // train cosmetic: the train sprites (engine, carriage, loaded carriage) are
-  // the last three atlas columns. The engine is drawn entirely in the border
+  // three contiguous atlas columns. The engine is drawn entirely in the border
   // band and the carriages are a border-band frame around a territory-band
   // fill, so recolor both bands — the border band darkened — to keep that
   // engine/frame/fill structure while the whole train takes the effect.
@@ -165,7 +184,8 @@ void main() {
   // 5×5 train sprites fill only the middle of the 13-tile unit cell, so an
   // icon-space gradient would show a sliver of the palette per car, whereas a
   // world-space one runs along the whole train.
-  if (vAtlasCol > float(TRAIN_FIRST_COL) - 0.1) {
+  if (vAtlasCol > float(TRAIN_FIRST_COL) - 0.1 &&
+      vAtlasCol < float(TRAIN_LAST_COL) + 0.1) {
     vec3 effectRGB;
     float diag = vWorldPos.x + vWorldPos.y;
     if (spriteEffectColor(TRAIN_EFFECT_ROW_BASE, int(vOwnerID + 0.5), diag, false, effectRGB)) {
@@ -177,14 +197,14 @@ void main() {
   // Flag states (uint8 passed as float via vertex attribute):
   //   0 = normal
   //   1 = flicker (nukes/warheads — cycling hot colors)
-  //   2 = angry (warships attacking — outer ring (180 band) solid red)
-  //   4 = retreating (warships fleeing to port — blinking black center)
+  //   2 = angry (warships attacking — red deck)
+  //   4 = retreating (warships fleeing to port — blinking dark deck)
   float retreatBlink = 0.0;
   if (abs(vFlags - FLAG_ANGRY) < 0.1) {
-    // Angry: the outer ring (180) and center (100) go red via territoryColor
-    territoryColor = uAngryColor;
+    // Angry: the deck goes red
+    territoryColor = mix(territoryColor, uAngryColor, 0.8);
   } else if (abs(vFlags - FLAG_RETREATING) < 0.1) {
-    // Retreating: slowly blink the center (100 band) black so the ship reads as fleeing
+    // Retreating: slowly blink the deck dark so the ship reads as fleeing
     retreatBlink = step(0.5, fract(uTick * 0.07));
   } else if (abs(vFlags - FLAG_FLICKER) < 0.1 ||
              abs(vFlags - FLAG_FLICKER_UNTARGETABLE) < 0.1) {
@@ -195,28 +215,15 @@ void main() {
     borderColor = FLICKER_COLORS[(idx + 2) % 4];
   }
 
-  // Four-band gray replacement:
-  //   180/255 ~ 0.706 -> territory color (light band)
-  //   130/255 ~ 0.510 -> spawn/mid color (interpolated; used by missiles)
-  //   100/255 ~ 0.392 -> center accent (warship center — tracks ring, blinks black)
-  //   70/255  ~ 0.275 -> border color (dark band)
-  vec3 spawnColor = mix(territoryColor, borderColor, 0.5);
-  vec3 centerColor = mix(territoryColor, vec3(0.0), retreatBlink);
+  territoryColor = mix(territoryColor, vec3(0.08), retreatBlink * 0.75);
 
-  vec3 color;
-  if (gray > 0.6) {
-    // Light band (180) -> territory color
-    color = territoryColor;
-  } else if (gray > 0.45) {
-    // Mid band (130) -> spawn color
-    color = spawnColor;
-  } else if (gray > 0.34) {
-    // Center accent band (100) -> center color
-    color = centerColor;
-  } else {
-    // Dark band (70) -> border color
-    color = borderColor;
-  }
+  const vec3 METAL = vec3(0.80, 0.82, 0.85);
+  vec3 base = territoryColor * territoryShare + borderColor * borderShare +
+    METAL * max(0.0, 1.0 - territoryShare - borderShare);
+  // Below half the shade darkens the color, above it lightens toward white.
+  vec3 color = shade < 0.5
+    ? base * (2.0 * shade)
+    : base + (1.0 - base) * (2.0 * shade - 1.0);
 
   fragColor = vec4(color, texel.a * alphaMul);
 }

@@ -1,5 +1,9 @@
 import { TileRef } from "@openfront/engine-api/game/GameMap";
-import { GameType, UnitType } from "@openfront/engine-api/game/GameTypes";
+import {
+  GameType,
+  Planes,
+  UnitType,
+} from "@openfront/engine-api/game/GameTypes";
 import { PseudoRandom } from "@openfront/engine-lib/PseudoRandom";
 import {
   zInt,
@@ -9,6 +13,7 @@ import {
   zRef,
   zTile,
 } from "@openfront/engine-lib/snapshot/SnapshotType";
+import { findClosestBy } from "@openfront/engine-lib/Util";
 import { z } from "zod";
 import { Execution, Game, isUnit, Player, Unit } from "../game/Game";
 import { execSnapshotType } from "../snapshot/ExecutionSnapshot";
@@ -18,6 +23,7 @@ import type {
   SnapshotWriter,
 } from "../snapshot/SnapshotContext";
 import { SAMMissileExecution } from "./SAMMissileExecution";
+import { isParked } from "./utils/PlaneBase";
 
 type Target = {
   unit: Unit;
@@ -85,6 +91,14 @@ class SAMTargetingSystem {
         this.precomputedNukes.delete(id);
       }
     }
+  }
+
+  /** Whether a nuke this SAM means to shoot down is on its way. */
+  awaitsNuke(): boolean {
+    for (const cached of this.precomputedNukes.values()) {
+      if (cached.tick >= 0) return true;
+    }
+    return false;
   }
 
   private tickToReach(currentTile: TileRef, tile: TileRef): number {
@@ -396,6 +410,7 @@ export class SAMLauncherExecution implements Execution {
       this.mg.unitCount(UnitType.HydrogenBomb) === 0 &&
       this.mg.unitCount(UnitType.MIRVWarhead) === 0
     ) {
+      this.engagePlane(ticks);
       return;
     }
     // target is already filtered to exclude nukes targeted by other SAMs
@@ -416,6 +431,43 @@ export class SAMLauncherExecution implements Execution {
         ),
       );
     }
+    // A missile meant for a nuke isn't spent on a plane.
+    if (!this.sam.isInCooldown() && !this.targetingSystem.awaitsNuke()) {
+      this.engagePlane(ticks);
+    }
+  }
+
+  /** Fires at the closest enemy plane in range that has no missile after it. */
+  private engagePlane(ticks: number): void {
+    if (
+      this.mg.unitCount(UnitType.Fighter) === 0 &&
+      this.mg.unitCount(UnitType.Bomber) === 0
+    ) {
+      return;
+    }
+    const sam = this.sam!;
+    const owner = sam.owner();
+    const config = this.mg.config();
+    const plane = findClosestBy(
+      this.mg.nearbyUnits(
+        sam.tile(),
+        Math.min(config.samPlaneRange(), config.dynamicSamRange(sam, ticks)),
+        Planes.types,
+      ),
+      ({ distSquared }) => distSquared,
+      ({ unit }) =>
+        unit.owner() !== owner &&
+        owner.canAttackPlayer(unit.owner(), true) &&
+        !isParked(unit) &&
+        !this.mg
+          .units(UnitType.SAMMissile)
+          .some((missile) => missile.targetUnit() === unit),
+    )?.unit;
+    if (plane === undefined) return;
+    sam.launch();
+    this.mg.addExecution(
+      new SAMMissileExecution(sam.tile(), owner, sam, plane, plane.tile()),
+    );
   }
 
   isActive(): boolean {

@@ -70,6 +70,10 @@ export const OF_ICONS = {
   "atom-bomb": { file: "NukeIconWhite.svg" },
   "hydrogen-bomb": { file: "MushroomCloudIconWhite.svg", crop: true },
   mirv: { file: "MIRVIcon.svg" },
+  airfield: { file: "AirfieldIconWhite.svg" },
+  tank: { file: "TankIconWhite.svg" },
+  fighter: { file: "FighterIconWhite.svg" },
+  bomber: { file: "BomberIconWhite.svg" },
 } as const satisfies Record<string, IconFile>;
 
 export type OfIconName = keyof typeof OF_ICONS;

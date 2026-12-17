@@ -104,6 +104,16 @@ export function restoreAirPathFinder(
   return pf;
 }
 
+/** PathFinding.Land: only the stepper's progress; the search keeps no state. */
+export function restoreLandPathFinder(
+  game: Game,
+  s: TileStepperState,
+): SteppingPathFinder<TileRef> {
+  const pf = PathFinding.Land(game);
+  setTileStepperState(pf, s);
+  return pf;
+}
+
 /** PathFinding.Stations: a stepper over train stations. */
 export const StationStepperSchema = z.object({
   path: z.array(zRef()).nullable(),

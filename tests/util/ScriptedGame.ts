@@ -162,6 +162,8 @@ function scriptedTurn(game: Game): Turn {
       ? (spawnIntent(game, p, tick) ?? queuedIntent(game, p, tick))
       : playIntent(game, p, rand);
     if (intent !== null) intents.push({ ...intent, clientID } as StampedIntent);
+    const army = game.inSpawnPhase() ? null : armyIntent(game, p, tick);
+    if (army !== null) intents.push({ ...army, clientID } as StampedIntent);
   }
   if (tick === 21) {
     // From a client that is not in the game: becomes a NoOpExecution.
@@ -432,6 +434,50 @@ function moveWarshipIntent(
       : nearbyWater(game, ship.tile(), rand);
   if (water === null) return null;
   return { type: "move_warship", unitIds: [ship.id()], tile: water };
+}
+
+/**
+ * Every so often each human also adds to its tanks and planes, or sends them
+ * at a neighbor. Has its own PRNG, so the other intents don't depend on it.
+ */
+function armyIntent(game: Game, p: Player, tick: number): Intent | null {
+  if (!p.isAlive() || tick % 12 !== 0) return null;
+  const rand = new PseudoRandom(tick * 104729 + p.smallID());
+  const enemy = pick(
+    rand,
+    p.nearby().filter((o): o is Player => o.isPlayer() && !p.isFriendly(o)),
+  );
+  const target = enemy === null ? null : randomOwnedTile(rand, enemy);
+  if (target === null) return null;
+
+  for (const unit of [UnitType.Factory, UnitType.Airfield] as const) {
+    if (p.units(unit).length > 0 || !canAfford(game, p, unit)) continue;
+    for (let i = 0; i < 10; i++) {
+      const tile = randomOwnedTile(rand, p);
+      if (tile !== null && p.canBuild(unit, tile) !== false) {
+        return { type: "build_unit", unit, tile };
+      }
+    }
+  }
+  for (const unit of [
+    UnitType.Tank,
+    UnitType.Fighter,
+    UnitType.Bomber,
+  ] as const) {
+    if (
+      p.units(unit).length === 0 &&
+      canAfford(game, p, unit) &&
+      p.canBuild(unit, target) !== false
+    ) {
+      return { type: "build_unit", unit, tile: target };
+    }
+  }
+  const unitIds = p
+    .units([UnitType.Tank, UnitType.Fighter, UnitType.Bomber])
+    .map((u) => u.id());
+  return unitIds.length === 0
+    ? null
+    : { type: "move_warship", unitIds, tile: target };
 }
 
 function playIntent(game: Game, p: Player, rand: PseudoRandom): Intent | null {

@@ -27,6 +27,7 @@ function makeDisplay(
     isAlive: () => true,
     units: (unitType: UnitType) =>
       hasMissileSilo && unitType === UnitType.MissileSilo ? [{}] : [],
+    totalUnitLevels: () => 0,
   };
   const eventBus = new EventBus();
   const display = document.createElement("unit-display") as UnitDisplay;
@@ -44,6 +45,7 @@ function makeDisplay(
     config: () => ({
       isUnitDisabled: (unitType: UnitType) => disabledUnits.includes(unitType),
       gameConfig: () => ({ tutorial }),
+      planesPerAirfieldLevel: () => 3,
     }),
   } as any;
   display.eventBus = eventBus;
@@ -122,12 +124,31 @@ describe("mobile UnitDisplay layout", () => {
       expect(scroller?.classList.contains("side-bar:overflow-y-auto")).toBe(
         true,
       );
-      expect(grid?.classList.contains("grid-flow-col")).toBe(true);
-      expect(grid?.classList.contains("auto-cols-fr")).toBe(true);
-      expect(grid?.classList.contains("lg:auto-cols-max")).toBe(true);
+      // One row, and from lg two of seven.
+      expect(grid?.classList.contains("max-lg:grid-flow-col")).toBe(true);
+      expect(grid?.classList.contains("max-lg:auto-cols-fr")).toBe(true);
+      expect(grid?.classList.contains("lg:grid-cols-7")).toBe(true);
       expect(grid?.classList.contains("side-bar:grid-flow-row")).toBe(true);
       expect(grid?.classList.contains("side-bar:grid-cols-1")).toBe(true);
+      expect(grid?.children).toHaveLength(14);
+    } finally {
+      display.remove();
+    }
+  });
+
+  test("stays one row when few enough units are enabled", async () => {
+    const { display } = makeDisplay(null, [
+      UnitType.Airfield,
+      UnitType.Tank,
+      UnitType.Fighter,
+      UnitType.Bomber,
+    ]);
+    try {
+      await display.updateComplete;
+      const grid = display.querySelector<HTMLElement>(".unit-display-grid");
       expect(grid?.children).toHaveLength(10);
+      expect(grid?.classList.contains("grid-flow-col")).toBe(true);
+      expect(grid?.classList.contains("lg:auto-cols-max")).toBe(true);
     } finally {
       display.remove();
     }
@@ -940,7 +961,7 @@ describe("mobile UnitDisplay layout", () => {
     const { display } = makeDisplay();
     try {
       await display.updateComplete;
-      const warshipItem = display.querySelectorAll(".unit-display-grid > *")[6];
+      const warshipItem = display.querySelectorAll(".unit-display-grid > *")[7];
       warshipItem.dispatchEvent(new MouseEvent("mouseenter"));
       await display.updateComplete;
 
@@ -1860,6 +1881,45 @@ describe("why a unit cannot be built", () => {
     }
   });
 
+  test("tanks need a factory, planes an airfield with room", async () => {
+    const { display } = makeDisplay();
+    try {
+      const player = (display.game as any).myPlayer();
+      player.gold = () => 10_000_000n;
+      const state = async (unit: string) => {
+        display.requestUpdate();
+        await display.updateComplete;
+        return tile(display, unit)?.dataset.buildState;
+      };
+      expect(await state("tank")).toBe("locked");
+      expect(await state("bomber")).toBe("locked");
+
+      let planes = 2;
+      player.totalUnitLevels = (type: UnitType) =>
+        type === UnitType.Airfield ? 1 : 0;
+      player.units = (...types: UnitType[]) =>
+        types.includes(UnitType.Factory)
+          ? [{}]
+          : types.includes(UnitType.Bomber)
+            ? Array.from({ length: planes }, () => ({}))
+            : [];
+      expect(await state("tank")).toBe("ready");
+      expect(await state("bomber")).toBe("ready");
+
+      planes = 3;
+      expect(await state("fighter")).toBe("locked");
+      display
+        .querySelector('[data-unit="fighter"]')
+        ?.dispatchEvent(new MouseEvent("mouseenter"));
+      await display.updateComplete;
+      expect(
+        display.querySelector(".unit-display-tooltip")?.textContent,
+      ).toContain("airfields_full");
+    } finally {
+      display.remove();
+    }
+  });
+
   test("one render reads my gold once and my buildings once each", async () => {
     const { display } = makeDisplay();
     try {
@@ -1876,7 +1936,8 @@ describe("why a unit cannot be built", () => {
       display.requestUpdate();
       await display.updateComplete;
       expect(player.gold).toHaveBeenCalledTimes(1);
-      expect(player.units).toHaveBeenCalledTimes(2);
+      // Silos, ports, factories and planes.
+      expect(player.units).toHaveBeenCalledTimes(4);
     } finally {
       display.remove();
     }
